@@ -1,27 +1,34 @@
 /* ============================================================
-   Life Balance — game-bomb.js  v4
+   Life Balance — game-bomb.js  v5
    "Đại Chiến Bom" — bomb-placing maze arcade game.
-   5 maps · SVG character with limbs · hold-to-move D-pad
+   - Persistent sprite layer (CSS transition movement)
+   - SVG limb animations (arm/leg swing via transform-box)
+   - Facing direction (scaleX flip)
+   - Enemies place bombs (cooldown system)
    ============================================================ */
 
 'use strict';
 
-// ── 1. Board Constants ─────────────────────────────────────────
+// ── 1. Constants ───────────────────────────────────────────────
 
 const BOMB_ROWS = 11;
 const BOMB_COLS = 13;
-const BOMB_FUSE_MS = 2000;
-const BLAST_DURATION_MS = 400;
-const RESPAWN_DELAY_MS = 900;
-const ENEMY_TICK_MS = 500;
-const MOVE_COOLDOWN_MS = 140;
+const BOMB_FUSE_MS       = 2000;
+const BLAST_DURATION_MS  = 400;
+const RESPAWN_DELAY_MS   = 900;
+const ENEMY_TICK_MS      = 500;
+const MOVE_COOLDOWN_MS   = 140;
 
-const POWERUP_SPAWN_CHANCE = 0.3;
-const POWERUP_MAX_RADIUS = 4;
-const POWERUP_MAX_BOMBS = 4;
+const POWERUP_SPAWN_CHANCE   = 0.3;
+const POWERUP_MAX_RADIUS     = 4;
+const POWERUP_MAX_BOMBS      = 4;
 const POWERUP_MAX_SPEED_LEVEL = 3;
-const SPEED_STEP_MS = 25;
-const MIN_MOVE_COOLDOWN_MS = 60;
+const SPEED_STEP_MS          = 25;
+const MIN_MOVE_COOLDOWN_MS   = 60;
+
+const ENEMY_BOMB_CHANCE   = 0.20;   // per tick after cooldown expires
+const ENEMY_BOMB_COOLDOWN = 5;      // ticks before enemy can try again
+const ENEMY_BOMB_RADIUS   = 1;
 
 const POWERUP_INFO = {
   radius: { glyph: '💥', label: 'Tầm nổ' },
@@ -36,12 +43,9 @@ const BOMB_SPAWN_CORNERS = [
   { r: BOMB_ROWS - 2, c: 1 },
   { r: BOMB_ROWS - 2, c: BOMB_COLS - 2 },
 ];
-
 const BOMB_DIRECTIONS = [
-  { dr: -1, dc: 0 },
-  { dr: 1,  dc: 0 },
-  { dr: 0,  dc: -1 },
-  { dr: 0,  dc: 1 },
+  { dr: -1, dc: 0 }, { dr: 1, dc: 0 },
+  { dr: 0, dc: -1 }, { dr: 0, dc: 1 },
 ];
 
 // ── 1b. Map Configs ────────────────────────────────────────────
@@ -52,14 +56,12 @@ const _FORTRESS_WALLS = (() => {
   for (let r = 4; r <= 6; r++) { w.push({ r, c: 4 }); w.push({ r, c: 8 }); }
   return w;
 })();
-
 const _CROSS_WALLS = (() => {
   const w = [];
   for (let c = 2; c <= 10; c++) { if (c !== 6) w.push({ r: 5, c }); }
   for (let r = 2; r <= 8;  r++) { if (r !== 5) w.push({ r, c: 6 }); }
   return w;
 })();
-
 const MAP_CONFIGS = [
   { name: 'Thành Phố', emoji: '🏙️', softMin: 0.55, softMax: 0.65, extraWalls: [] },
   { name: 'Rừng Rậm',  emoji: '🌳', softMin: 0.72, softMax: 0.82, extraWalls: [] },
@@ -70,20 +72,27 @@ const MAP_CONFIGS = [
 
 // ── 2. Game State ───────────────────────────────────────────────
 
-let bombGrid       = [];
-let bombPlayer     = null;
-let bombEnemies    = [];
+let bombGrid        = [];
+let bombPlayer      = null;
+let bombEnemies     = [];
 let bombActiveBombs = [];
-let bombBlastCells = [];
-let bombPowerUps   = {};
-let bombGameState  = 'playing';
+let bombBlastCells  = [];
+let bombPowerUps    = {};
+let bombGameState   = 'playing';
 let bombEnemyIntervalId = null;
-let bombCellEls    = [];
-let bombWalkFrame  = 0;      // 0|1 — alternates on each step
-let currentMapIdx  = -1;     // first resetBombGame() wraps to 0
+let bombCellEls     = [];
+let currentMapIdx   = -1;
+
+// Sprite layer state
+let bombSpriteLayer   = null;
+let bombPlayerSprite  = null;
+let bombEnemySprites  = [];
+let bombPlayerFacing  = 'right';
+let bombWalkStopTimer = null;
 
 // DOM refs
 let bombBoardEl        = null;
+let bombBoardWrapEl    = null;
 let bombLivesEl        = null;
 let bombEnemiesEl      = null;
 let bombPowerEl        = null;
@@ -101,13 +110,11 @@ function buildBombGrid(mapConfig) {
     const row = [];
     for (let c = 0; c < BOMB_COLS; c++) {
       const isBorder = r === 0 || r === BOMB_ROWS - 1 || c === 0 || c === BOMB_COLS - 1;
-      const isPillar = r % 2 === 0 && c % 2 === 0;
+      const isPillar  = r % 2 === 0 && c % 2 === 0;
       row.push(isBorder || isPillar ? 'wall' : 'floor');
     }
     grid.push(row);
   }
-
-  // Protected cells: spawn corners + their immediate neighbors
   const protectedSet = new Set();
   BOMB_SPAWN_CORNERS.forEach(({ r, c }) => {
     protectedSet.add(`${r},${c}`);
@@ -116,20 +123,13 @@ function buildBombGrid(mapConfig) {
       if (grid[nr]?.[nc] === 'floor') protectedSet.add(`${nr},${nc}`);
     });
   });
-
-  // Extra hard walls (map-specific pattern)
   mapConfig.extraWalls.forEach(({ r, c }) => {
-    if (!protectedSet.has(`${r},${c}`) && grid[r]?.[c] === 'floor') {
-      grid[r][c] = 'wall';
-    }
+    if (!protectedSet.has(`${r},${c}`) && grid[r]?.[c] === 'floor') grid[r][c] = 'wall';
   });
-
-  // Soft blocks
   const density = mapConfig.softMin + Math.random() * (mapConfig.softMax - mapConfig.softMin);
   for (let r = 0; r < BOMB_ROWS; r++) {
     for (let c = 0; c < BOMB_COLS; c++) {
-      if (grid[r][c] !== 'floor') continue;
-      if (protectedSet.has(`${r},${c}`)) continue;
+      if (grid[r][c] !== 'floor' || protectedSet.has(`${r},${c}`)) continue;
       if (Math.random() < density) grid[r][c] = 'soft';
     }
   }
@@ -140,70 +140,119 @@ function buildBombGrid(mapConfig) {
 
 function isBombWalkable(r, c) {
   if (r < 0 || r >= BOMB_ROWS || c < 0 || c >= BOMB_COLS) return false;
-  const terrain = bombGrid[r][c];
-  if (terrain === 'wall' || terrain === 'soft') return false;
-  if (bombActiveBombs.some((b) => b.r === r && b.c === c)) return false;
+  if (bombGrid[r][c] === 'wall' || bombGrid[r][c] === 'soft') return false;
+  if (bombActiveBombs.some(b => b.r === r && b.c === c)) return false;
   return true;
 }
 
-// ── 5. SVG Character Helpers ────────────────────────────────────
+// ── 5. SVG Sprite Markup ─────────────────────────────────────────
+// Using transform-box:view-box so transform-origin uses SVG user-unit coords.
+// Joints defined at the natural pivot point of each limb.
 
-function getPlayerSVG() {
-  const f = bombWalkFrame;
-  const legL = f === 0 ? 'M8,16 L6,23'  : 'M8,16 L10,23';
-  const legR = f === 0 ? 'M12,16 L14,23' : 'M12,16 L10,23';
-  const armL = f === 0 ? 'M7,11 L4,15'  : 'M7,11 L4.5,16.5';
-  const armR = f === 0 ? 'M13,11 L16,15' : 'M13,11 L15.5,16.5';
-  return '<svg viewBox="0 0 20 24" xmlns="http://www.w3.org/2000/svg" preserveAspectRatio="xMidYMid meet">'
-    // Hair
-    + '<ellipse cx="10" cy="3.8" rx="4.2" ry="2.6" fill="#2c3e50"/>'
-    // Head
-    + '<circle cx="10" cy="6" r="4.2" fill="#FFD6A5"/>'
-    // Eyes
-    + '<circle cx="8.5" cy="5.4" r=".95" fill="#2c3e50"/>'
-    + '<circle cx="11.5" cy="5.4" r=".95" fill="#2c3e50"/>'
-    + '<circle cx="8.85" cy="5.1" r=".38" fill="#fff"/>'
-    + '<circle cx="11.85" cy="5.1" r=".38" fill="#fff"/>'
-    // Blush
-    + '<circle cx="7" cy="7" r=".9" fill="#f1948a" opacity=".55"/>'
-    + '<circle cx="13" cy="7" r=".9" fill="#f1948a" opacity=".55"/>'
-    // Smile
-    + '<path d="M8.5,7.8 Q10,9.5 11.5,7.8" stroke="#c0392b" stroke-width=".8" fill="none" stroke-linecap="round"/>'
-    // Body
-    + '<rect x="6.5" y="10.5" width="7" height="5.5" rx="2.2" fill="#3498db"/>'
-    // Arms
-    + '<path d="' + armL + '" stroke="#FFD6A5" stroke-width="2.4" stroke-linecap="round" fill="none"/>'
-    + '<path d="' + armR + '" stroke="#FFD6A5" stroke-width="2.4" stroke-linecap="round" fill="none"/>'
-    // Legs
-    + '<path d="' + legL + '" stroke="#2c3e50" stroke-width="2.5" stroke-linecap="round" fill="none"/>'
-    + '<path d="' + legR + '" stroke="#2c3e50" stroke-width="2.5" stroke-linecap="round" fill="none"/>'
-    + '</svg>';
+function getPlayerSpriteSVG() {
+  return `<svg viewBox="0 0 20 24" xmlns="http://www.w3.org/2000/svg" preserveAspectRatio="xMidYMid meet">
+    <ellipse cx="10" cy="3.8" rx="4.2" ry="2.6" fill="#2c3e50"/>
+    <circle cx="10" cy="6" r="4.2" fill="#FFD6A5"/>
+    <circle cx="8.5" cy="5.4" r=".95" fill="#2c3e50"/>
+    <circle cx="11.5" cy="5.4" r=".95" fill="#2c3e50"/>
+    <circle cx="8.85" cy="5.1" r=".38" fill="#fff"/>
+    <circle cx="11.85" cy="5.1" r=".38" fill="#fff"/>
+    <circle cx="6.8" cy="7.1" r=".9" fill="#f1948a" opacity=".6"/>
+    <circle cx="13.2" cy="7.1" r=".9" fill="#f1948a" opacity=".6"/>
+    <path d="M8.5,7.8 Q10,9.5 11.5,7.8" stroke="#c0392b" stroke-width=".8" fill="none" stroke-linecap="round"/>
+    <rect x="6.5" y="10.5" width="7" height="5.5" rx="2.2" fill="#3498db"/>
+    <g class="bomb-arm-l"><line x1="7" y1="11" x2="4" y2="15.5" stroke="#FFD6A5" stroke-width="2.4" stroke-linecap="round"/></g>
+    <g class="bomb-arm-r"><line x1="13" y1="11" x2="16" y2="15.5" stroke="#FFD6A5" stroke-width="2.4" stroke-linecap="round"/></g>
+    <g class="bomb-leg-l"><line x1="8.5" y1="16" x2="8.5" y2="23" stroke="#2c3e50" stroke-width="2.5" stroke-linecap="round"/></g>
+    <g class="bomb-leg-r"><line x1="11.5" y1="16" x2="11.5" y2="23" stroke="#2c3e50" stroke-width="2.5" stroke-linecap="round"/></g>
+  </svg>`;
 }
 
-function getEnemySVG(id) {
-  const bodyColors = ['#e74c3c', '#9b59b6', '#16a085'];
-  const c = bodyColors[id % 3];
-  return '<svg viewBox="0 0 20 24" xmlns="http://www.w3.org/2000/svg" preserveAspectRatio="xMidYMid meet">'
-    // Body
-    + '<ellipse cx="10" cy="10.5" rx="8" ry="9" fill="' + c + '"/>'
-    // Eyes (white sclera)
-    + '<circle cx="7" cy="9.5" r="2.3" fill="#fff"/>'
-    + '<circle cx="13" cy="9.5" r="2.3" fill="#fff"/>'
-    // Pupils
-    + '<circle cx="7.6" cy="10" r="1.1" fill="#1a1a2e"/>'
-    + '<circle cx="13.6" cy="10" r="1.1" fill="#1a1a2e"/>'
-    // Eye highlights
-    + '<circle cx="8" cy="9.5" r=".42" fill="#fff"/>'
-    + '<circle cx="14" cy="9.5" r=".42" fill="#fff"/>'
-    // Mouth
-    + '<path d="M7.5,14 Q10,16 12.5,14" stroke="#fff" stroke-width=".9" fill="none" stroke-linecap="round"/>'
-    // Legs
-    + '<line x1="7" y1="18.5" x2="5" y2="23" stroke="' + c + '" stroke-width="2.6" stroke-linecap="round"/>'
-    + '<line x1="13" y1="18.5" x2="15" y2="23" stroke="' + c + '" stroke-width="2.6" stroke-linecap="round"/>'
-    + '</svg>';
+function getEnemySpriteSVG(id) {
+  const c = ['#e74c3c', '#9b59b6', '#16a085'][id % 3];
+  return `<svg viewBox="0 0 20 24" xmlns="http://www.w3.org/2000/svg" preserveAspectRatio="xMidYMid meet">
+    <g class="bomb-body">
+      <ellipse cx="10" cy="10.5" rx="8" ry="9" fill="${c}"/>
+      <circle cx="7"  cy="9.5" r="2.3" fill="#fff"/>
+      <circle cx="13" cy="9.5" r="2.3" fill="#fff"/>
+      <circle cx="7.6"  cy="10" r="1.1" fill="#1a1a2e"/>
+      <circle cx="13.6" cy="10" r="1.1" fill="#1a1a2e"/>
+      <circle cx="8"  cy="9.5" r=".42" fill="#fff"/>
+      <circle cx="14" cy="9.5" r=".42" fill="#fff"/>
+      <path d="M7.5,14 Q10,16 12.5,14" stroke="#fff" stroke-width=".9" fill="none" stroke-linecap="round"/>
+    </g>
+    <g class="bomb-leg-l"><line x1="7"  y1="18.5" x2="7"  y2="23.5" stroke="${c}" stroke-width="2.6" stroke-linecap="round"/></g>
+    <g class="bomb-leg-r"><line x1="13" y1="18.5" x2="13" y2="23.5" stroke="${c}" stroke-width="2.6" stroke-linecap="round"/></g>
+  </svg>`;
 }
 
-// ── 6. Rendering ─────────────────────────────────────────────────
+// ── 6. Sprite Layer ──────────────────────────────────────────────
+
+function createSpriteLayer() {
+  bombSpriteLayer?.remove();
+  bombSpriteLayer = document.createElement('div');
+  bombSpriteLayer.className = 'bomb-sprite-layer';
+  bombBoardWrapEl.appendChild(bombSpriteLayer);
+
+  bombPlayerSprite = document.createElement('div');
+  bombPlayerSprite.className = 'bomb-sprite bomb-sprite--player';
+  bombPlayerSprite.innerHTML = getPlayerSpriteSVG();
+  bombSpriteLayer.appendChild(bombPlayerSprite);
+
+  bombEnemySprites = [0, 1, 2].map(id => {
+    const el = document.createElement('div');
+    el.className = 'bomb-sprite bomb-sprite--enemy';
+    el.innerHTML = getEnemySpriteSVG(id);
+    bombSpriteLayer.appendChild(el);
+    return el;
+  });
+}
+
+function placeSpriteAt(el, r, c) {
+  el.style.left = `${c / BOMB_COLS * 100}%`;
+  el.style.top  = `${r / BOMB_ROWS * 100}%`;
+}
+
+function updateSpritePositions() {
+  if (!bombSpriteLayer || !bombPlayer) return;
+  if (bombPlayer.visible) {
+    placeSpriteAt(bombPlayerSprite, bombPlayer.r, bombPlayer.c);
+    bombPlayerSprite.hidden = false;
+  } else {
+    bombPlayerSprite.hidden = true;
+  }
+  bombEnemies.forEach((enemy, i) => {
+    const sp = bombEnemySprites[i];
+    if (!sp) return;
+    if (enemy.alive) {
+      placeSpriteAt(sp, enemy.r, enemy.c);
+      sp.hidden = false;
+    } else {
+      sp.hidden = true;
+    }
+  });
+}
+
+function triggerPlayerWalk(dc) {
+  if (dc < 0) bombPlayerFacing = 'left';
+  else if (dc > 0) bombPlayerFacing = 'right';
+  bombPlayerSprite.classList.toggle('bomb-sprite--facing-left', bombPlayerFacing === 'left');
+  bombPlayerSprite.classList.add('bomb-sprite--walking');
+  if (bombWalkStopTimer) clearTimeout(bombWalkStopTimer);
+  bombWalkStopTimer = setTimeout(() => bombPlayerSprite?.classList.remove('bomb-sprite--walking'), 320);
+}
+
+function triggerEnemyWalk(sprite) {
+  sprite.classList.add('bomb-sprite--walking');
+  setTimeout(() => sprite?.classList.remove('bomb-sprite--walking'), 450);
+}
+
+function triggerPlaceBomb(sprite) {
+  sprite.classList.add('bomb-sprite--placing');
+  setTimeout(() => sprite?.classList.remove('bomb-sprite--placing'), 300);
+}
+
+// ── 7. Board Rendering (terrain + items only) ───────────────────
 
 function buildBombBoardCells() {
   const fragment = document.createDocumentFragment();
@@ -224,50 +273,30 @@ function buildBombBoardCells() {
 function renderBombBoard() {
   for (let r = 0; r < BOMB_ROWS; r++) {
     for (let c = 0; c < BOMB_COLS; c++) {
-      const cell = bombCellEls[r][c];
+      const cell  = bombCellEls[r][c];
       const terrain = bombGrid[r][c];
-      let cls = 'bomb-cell bomb-cell--' + terrain;
+      let cls   = `bomb-cell bomb-cell--${terrain}`;
       let glyph = '';
-      let useSVG = false;
 
-      const powerUpType = bombPowerUps[`${r},${c}`];
-      if (powerUpType) {
-        cls += ' bomb-cell--powerup';
-        glyph = POWERUP_INFO[powerUpType].glyph;
+      const puType = bombPowerUps[`${r},${c}`];
+      if (puType) { cls += ' bomb-cell--powerup'; glyph = POWERUP_INFO[puType].glyph; }
+
+      const bomb = bombActiveBombs.find(b => b.r === r && b.c === c);
+      if (bomb) {
+        cls  += ' bomb-cell--bomb';
+        glyph = bomb.fromEnemy ? '🧨' : '💣';
       }
 
-      if (bombActiveBombs.some((b) => b.r === r && b.c === c)) {
-        cls += ' bomb-cell--bomb';
-        glyph = '💣';
-      }
-
-      const liveEnemy = bombEnemies.find((e) => e.alive && e.r === r && e.c === c);
-      if (liveEnemy) {
-        cls += ' bomb-cell--enemy';
-        glyph = getEnemySVG(liveEnemy.id);
-        useSVG = true;
-      }
-
-      if (bombPlayer.visible && bombPlayer.r === r && bombPlayer.c === c) {
-        cls += ' bomb-cell--player';
-        glyph = getPlayerSVG();
-        useSVG = true;
-      }
-
-      if (bombBlastCells.some((b) => b.r === r && b.c === c)) {
-        cls += ' bomb-cell--blast';
+      if (bombBlastCells.some(b => b.r === r && b.c === c)) {
+        cls  += ' bomb-cell--blast';
         glyph = '🔥';
-        useSVG = false;
       }
 
-      cell.className = cls;
-      if (useSVG) {
-        cell.innerHTML = glyph;
-      } else {
-        cell.textContent = glyph;
-      }
+      cell.className   = cls;
+      cell.textContent = glyph;
     }
   }
+  updateSpritePositions();
 }
 
 function updateBombHud() {
@@ -275,9 +304,7 @@ function updateBombHud() {
     const lives = Math.max(bombPlayer.lives, 0);
     bombLivesEl.textContent = '❤️'.repeat(lives) + '🖤'.repeat(Math.max(3 - lives, 0));
   }
-  if (bombEnemiesEl) {
-    bombEnemiesEl.textContent = String(bombEnemies.filter((e) => e.alive).length);
-  }
+  if (bombEnemiesEl) bombEnemiesEl.textContent = String(bombEnemies.filter(e => e.alive).length);
   if (bombPowerEl) {
     const parts = [];
     if (bombPlayer.blastRadius > 1) parts.push(`💥×${bombPlayer.blastRadius}`);
@@ -291,19 +318,17 @@ function updateBombHud() {
   }
 }
 
-// ── 7. Player Actions ────────────────────────────────────────────
+// ── 8. Player Actions ────────────────────────────────────────────
 
 function moveBombPlayer(dr, dc) {
   if (bombGameState !== 'playing' || bombPlayer.respawning) return;
   const now = performance.now();
   if (now - bombPlayer.lastMoveAt < bombPlayer.moveCooldownMs) return;
-  const nr = bombPlayer.r + dr;
-  const nc = bombPlayer.c + dc;
+  const nr = bombPlayer.r + dr, nc = bombPlayer.c + dc;
   if (!isBombWalkable(nr, nc)) return;
-  bombPlayer.r = nr;
-  bombPlayer.c = nc;
+  bombPlayer.r = nr; bombPlayer.c = nc;
   bombPlayer.lastMoveAt = now;
-  bombWalkFrame = 1 - bombWalkFrame;   // toggle walk animation frame
+  triggerPlayerWalk(dc);
   collectPowerUpAt(nr, nc);
   renderBombBoard();
 }
@@ -311,9 +336,10 @@ function moveBombPlayer(dr, dc) {
 function placeBomb() {
   if (bombGameState !== 'playing' || bombPlayer.respawning) return;
   if (bombActiveBombs.length >= bombPlayer.maxBombs) return;
-  if (bombActiveBombs.some((b) => b.r === bombPlayer.r && b.c === bombPlayer.c)) return;
-  const bomb = { r: bombPlayer.r, c: bombPlayer.c, radius: bombPlayer.blastRadius };
+  if (bombActiveBombs.some(b => b.r === bombPlayer.r && b.c === bombPlayer.c)) return;
+  const bomb = { r: bombPlayer.r, c: bombPlayer.c, radius: bombPlayer.blastRadius, fromEnemy: false };
   bombActiveBombs.push(bomb);
+  triggerPlaceBomb(bombPlayerSprite);
   renderBombBoard();
   setTimeout(() => explodeBomb(bomb), BOMB_FUSE_MS);
 }
@@ -322,16 +348,13 @@ function explodeBomb(bomb) {
   const idx = bombActiveBombs.indexOf(bomb);
   if (idx === -1) return;
   bombActiveBombs.splice(idx, 1);
-
   if (bombGameState !== 'playing') { renderBombBoard(); return; }
 
   const { r: br, c: bc, radius } = bomb;
   const tiles = [{ r: br, c: bc }];
-
   BOMB_DIRECTIONS.forEach(({ dr, dc }) => {
     for (let step = 1; step <= radius; step++) {
-      const nr = br + dr * step;
-      const nc = bc + dc * step;
+      const nr = br + dr * step, nc = bc + dc * step;
       if (nr < 0 || nr >= BOMB_ROWS || nc < 0 || nc >= BOMB_COLS) break;
       if (bombGrid[nr][nc] === 'wall') break;
       tiles.push({ r: nr, c: nc });
@@ -340,55 +363,44 @@ function explodeBomb(bomb) {
   });
 
   bombBlastCells = bombBlastCells.concat(tiles);
-
   tiles.forEach(({ r, c }) => {
-    if (bombGrid[r][c] === 'soft') {
-      bombGrid[r][c] = 'floor';
-      maybeSpawnPowerUp(r, c);
-    }
+    if (bombGrid[r][c] === 'soft') { bombGrid[r][c] = 'floor'; maybeSpawnPowerUp(r, c); }
     if (bombPlayer.visible && bombPlayer.r === r && bombPlayer.c === c) damageBombPlayer();
-    bombEnemies.forEach((enemy) => {
-      if (enemy.alive && enemy.r === r && enemy.c === c) killBombEnemy(enemy);
-    });
+    bombEnemies.forEach(enemy => { if (enemy.alive && enemy.r === r && enemy.c === c) killBombEnemy(enemy); });
   });
 
   updateBombHud();
   renderBombBoard();
-
   setTimeout(() => {
-    bombBlastCells = bombBlastCells.filter((cell) => !tiles.includes(cell));
+    bombBlastCells = bombBlastCells.filter(cell => !tiles.includes(cell));
     if (bombGameState === 'playing') renderBombBoard();
   }, BLAST_DURATION_MS);
 }
 
-// ── 7b. Power-Ups ────────────────────────────────────────────────
+// ── 8b. Power-Ups ────────────────────────────────────────────────
 
 function maybeSpawnPowerUp(r, c) {
   if (Math.random() >= POWERUP_SPAWN_CHANCE) return;
-  const type = POWERUP_TYPES[Math.floor(Math.random() * POWERUP_TYPES.length)];
-  bombPowerUps[`${r},${c}`] = type;
+  bombPowerUps[`${r},${c}`] = POWERUP_TYPES[Math.floor(Math.random() * POWERUP_TYPES.length)];
 }
-
 function collectPowerUpAt(r, c) {
-  const key = `${r},${c}`;
-  const type = bombPowerUps[key];
+  const type = bombPowerUps[`${r},${c}`];
   if (!type) return;
-  delete bombPowerUps[key];
+  delete bombPowerUps[`${r},${c}`];
   applyPowerUp(type);
 }
-
 function applyPowerUp(type) {
   if (type === 'radius') {
-    if (bombPlayer.blastRadius >= POWERUP_MAX_RADIUS) { showToast('💥 Tầm nổ đã đạt mức tối đa!'); return; }
-    bombPlayer.blastRadius += 1;
-    showToast(`💥 Tầm nổ bom +1! (${bombPlayer.blastRadius})`);
+    if (bombPlayer.blastRadius >= POWERUP_MAX_RADIUS) { showToast('💥 Tầm nổ tối đa!'); return; }
+    bombPlayer.blastRadius++;
+    showToast(`💥 Tầm nổ +1! (${bombPlayer.blastRadius})`);
   } else if (type === 'bombs') {
     if (bombPlayer.maxBombs >= POWERUP_MAX_BOMBS) { showToast('🧨 Số bom tối đa!'); return; }
-    bombPlayer.maxBombs += 1;
-    showToast(`🧨 Số bom tối đa +1! (${bombPlayer.maxBombs})`);
+    bombPlayer.maxBombs++;
+    showToast(`🧨 Số bom +1! (${bombPlayer.maxBombs})`);
   } else if (type === 'speed') {
-    if (bombPlayer.speedLevel >= POWERUP_MAX_SPEED_LEVEL) { showToast('👟 Tốc độ đã tối đa!'); return; }
-    bombPlayer.speedLevel += 1;
+    if (bombPlayer.speedLevel >= POWERUP_MAX_SPEED_LEVEL) { showToast('👟 Tốc độ tối đa!'); return; }
+    bombPlayer.speedLevel++;
     bombPlayer.moveCooldownMs = Math.max(MOVE_COOLDOWN_MS - bombPlayer.speedLevel * SPEED_STEP_MS, MIN_MOVE_COOLDOWN_MS);
     showToast(`👟 Tốc độ +1! (${bombPlayer.speedLevel})`);
   }
@@ -396,12 +408,10 @@ function applyPowerUp(type) {
 }
 
 function damageBombPlayer() {
-  bombPlayer.lives -= 1;
+  bombPlayer.lives--;
   bombPlayer.visible = false;
   bombPlayer.respawning = true;
-
   if (bombPlayer.lives <= 0) { endBombGame('lost'); return; }
-
   setTimeout(() => {
     if (bombGameState !== 'playing') return;
     bombPlayer.r = BOMB_SPAWN_CORNERS[0].r;
@@ -414,27 +424,45 @@ function damageBombPlayer() {
 
 function killBombEnemy(enemy) {
   enemy.alive = false;
-  if (bombEnemies.every((e) => !e.alive)) endBombGame('won');
+  if (bombEnemies.every(e => !e.alive)) endBombGame('won');
 }
 
-// ── 8. Enemy AI ───────────────────────────────────────────────────
+// ── 9. Enemy AI (move + place bombs) ────────────────────────────
 
 function bombEnemyTick() {
   if (bombGameState !== 'playing') return;
-  bombEnemies.forEach((enemy) => {
+  bombEnemies.forEach((enemy, i) => {
     if (!enemy.alive) return;
+
+    // Move
     const options = BOMB_DIRECTIONS
       .map(({ dr, dc }) => ({ r: enemy.r + dr, c: enemy.c + dc }))
       .filter(({ r, c }) => isBombWalkable(r, c));
-    if (options.length === 0) return;
-    const pick = options[Math.floor(Math.random() * options.length)];
-    enemy.r = pick.r;
-    enemy.c = pick.c;
+    if (options.length > 0) {
+      const pick = options[Math.floor(Math.random() * options.length)];
+      enemy.r = pick.r;
+      enemy.c = pick.c;
+      triggerEnemyWalk(bombEnemySprites[i]);
+    }
+
+    // Enemy bomb logic (cooldown)
+    if (enemy.bombCooldown > 0) {
+      enemy.bombCooldown--;
+    } else if (Math.random() < ENEMY_BOMB_CHANCE) {
+      // Don't place if a bomb already on this cell
+      if (!bombActiveBombs.some(b => b.r === enemy.r && b.c === enemy.c)) {
+        const bomb = { r: enemy.r, c: enemy.c, radius: ENEMY_BOMB_RADIUS, fromEnemy: true };
+        bombActiveBombs.push(bomb);
+        triggerPlaceBomb(bombEnemySprites[i]);
+        setTimeout(() => explodeBomb(bomb), BOMB_FUSE_MS);
+        enemy.bombCooldown = ENEMY_BOMB_COOLDOWN;
+      }
+    }
   });
   renderBombBoard();
 }
 
-// ── 9. Win / Lose / Restart ────────────────────────────────────────
+// ── 10. Win / Lose / Restart ──────────────────────────────────────
 
 function endBombGame(result) {
   bombGameState = result;
@@ -442,7 +470,6 @@ function endBombGame(result) {
   bombBlastCells = [];
   renderBombBoard();
   updateBombHud();
-
   const nextMap = MAP_CONFIGS[(currentMapIdx + 1) % MAP_CONFIGS.length];
   if (result === 'won') {
     showBombOverlay('🏆', 'Chiến thắng!', `Tiếp theo: ${nextMap.emoji} ${nextMap.name}`);
@@ -450,7 +477,6 @@ function endBombGame(result) {
     showBombOverlay('💥', 'Trò chơi kết thúc', `Nhấn Chơi lại → ${nextMap.emoji} ${nextMap.name}`);
   }
 }
-
 function showBombOverlay(icon, title, text) {
   if (!bombOverlayEl) return;
   if (bombOverlayIconEl)  bombOverlayIconEl.textContent  = icon;
@@ -458,41 +484,32 @@ function showBombOverlay(icon, title, text) {
   if (bombOverlayTextEl)  bombOverlayTextEl.textContent  = text;
   bombOverlayEl.hidden = false;
 }
-
-function hideBombOverlay() {
-  if (bombOverlayEl) bombOverlayEl.hidden = true;
-}
+function hideBombOverlay() { if (bombOverlayEl) bombOverlayEl.hidden = true; }
 
 function resetBombGame() {
   currentMapIdx = (currentMapIdx + 1) % MAP_CONFIGS.length;
   const mapConfig = MAP_CONFIGS[currentMapIdx];
 
-  // Visual theme per map
-  if (bombBoardEl) {
-    bombBoardEl.className = `bomb-board bomb-board--map-${currentMapIdx}`;
-  }
+  if (bombBoardEl) bombBoardEl.className = `bomb-board bomb-board--map-${currentMapIdx}`;
 
   bombGrid = buildBombGrid(mapConfig);
   bombPlayer = {
-    r: BOMB_SPAWN_CORNERS[0].r,
-    c: BOMB_SPAWN_CORNERS[0].c,
-    lives: 3,
-    visible: true,
-    respawning: false,
-    lastMoveAt: 0,
-    blastRadius: 1,
-    maxBombs: 1,
-    speedLevel: 0,
-    moveCooldownMs: MOVE_COOLDOWN_MS,
+    r: BOMB_SPAWN_CORNERS[0].r, c: BOMB_SPAWN_CORNERS[0].c,
+    lives: 3, visible: true, respawning: false, lastMoveAt: 0,
+    blastRadius: 1, maxBombs: 1, speedLevel: 0, moveCooldownMs: MOVE_COOLDOWN_MS,
   };
   bombEnemies = BOMB_SPAWN_CORNERS.slice(1).map((pos, i) => ({
-    id: i, r: pos.r, c: pos.c, alive: true,
+    id: i, r: pos.r, c: pos.c, alive: true, bombCooldown: i * 2, // stagger start
   }));
   bombActiveBombs = [];
   bombBlastCells  = [];
   bombPowerUps    = {};
   bombGameState   = 'playing';
-  bombWalkFrame   = 0;
+  bombPlayerFacing = 'right';
+
+  // Reset sprite states
+  bombPlayerSprite?.classList.remove('bomb-sprite--walking', 'bomb-sprite--facing-left', 'bomb-sprite--placing');
+  bombEnemySprites.forEach(sp => sp?.classList.remove('bomb-sprite--walking', 'bomb-sprite--placing'));
 
   hideBombOverlay();
   updateBombHud();
@@ -502,7 +519,7 @@ function resetBombGame() {
   bombEnemyIntervalId = setInterval(bombEnemyTick, ENEMY_TICK_MS);
 }
 
-// ── 10. Input Wiring ─────────────────────────────────────────────────
+// ── 11. Input Wiring ─────────────────────────────────────────────
 
 const BOMB_KEY_MOVES = {
   arrowup: { dr: -1, dc: 0 }, w: { dr: -1, dc: 0 },
@@ -510,7 +527,6 @@ const BOMB_KEY_MOVES = {
   arrowleft: { dr: 0, dc: -1 }, a: { dr: 0, dc: -1 },
   arrowright: { dr: 0, dc: 1 }, d: { dr: 0, dc: 1 },
 };
-
 function handleBombKeydown(e) {
   const key = e.key.toLowerCase();
   const move = BOMB_KEY_MOVES[key];
@@ -521,26 +537,19 @@ function handleBombKeydown(e) {
 function wireBombControls() {
   document.addEventListener('keydown', handleBombKeydown);
 
-  // D-pad: tap + hold-to-move
   const dpadDefs = [
     { id: 'bomb-btn-up',    dr: -1, dc:  0 },
     { id: 'bomb-btn-down',  dr:  1, dc:  0 },
     { id: 'bomb-btn-left',  dr:  0, dc: -1 },
     { id: 'bomb-btn-right', dr:  0, dc:  1 },
   ];
-
   dpadDefs.forEach(({ id, dr, dc }) => {
     const btn = document.getElementById(id);
     if (!btn) return;
     let holdId = null;
-
-    const start = () => {
-      moveBombPlayer(dr, dc);
-      holdId = setInterval(() => moveBombPlayer(dr, dc), 100);
-    };
-    const stop = () => { if (holdId) { clearInterval(holdId); holdId = null; } };
-
-    btn.addEventListener('touchstart',  (e) => { e.preventDefault(); start(); }, { passive: false });
+    const start = () => { moveBombPlayer(dr, dc); holdId = setInterval(() => moveBombPlayer(dr, dc), 100); };
+    const stop  = () => { if (holdId) { clearInterval(holdId); holdId = null; } };
+    btn.addEventListener('touchstart',  e => { e.preventDefault(); start(); }, { passive: false });
     btn.addEventListener('touchend',    stop);
     btn.addEventListener('touchcancel', stop);
     btn.addEventListener('mousedown',   start);
@@ -548,18 +557,17 @@ function wireBombControls() {
     btn.addEventListener('mouseleave',  stop);
   });
 
-  // Bomb button
   const placeBtn = document.getElementById('bomb-btn-place');
-  placeBtn?.addEventListener('click', () => placeBomb());
-  placeBtn?.addEventListener('touchstart', (e) => { e.preventDefault(); placeBomb(); }, { passive: false });
-
-  document.getElementById('bomb-restart-btn')?.addEventListener('click', () => resetBombGame());
+  placeBtn?.addEventListener('click', placeBomb);
+  placeBtn?.addEventListener('touchstart', e => { e.preventDefault(); placeBomb(); }, { passive: false });
+  document.getElementById('bomb-restart-btn')?.addEventListener('click', resetBombGame);
 }
 
-// ── 11. Boot ───────────────────────────────────────────────────────
+// ── 12. Boot ───────────────────────────────────────────────────────
 
 function initBombGame() {
   bombBoardEl        = document.getElementById('bomb-board');
+  bombBoardWrapEl    = document.querySelector('.bomb-board-wrap');
   bombLivesEl        = document.getElementById('bomb-lives');
   bombEnemiesEl      = document.getElementById('bomb-enemies');
   bombPowerEl        = document.getElementById('bomb-power');
@@ -569,14 +577,15 @@ function initBombGame() {
   bombOverlayTitleEl = document.getElementById('bomb-overlay-title');
   bombOverlayTextEl  = document.getElementById('bomb-overlay-text');
 
-  if (!bombBoardEl) {
-    console.warn('game-bomb: #bomb-board not found, skipping init');
+  if (!bombBoardEl || !bombBoardWrapEl) {
+    console.warn('game-bomb: board elements not found, skipping init');
     return;
   }
 
   buildBombBoardCells();
+  createSpriteLayer();
   wireBombControls();
-  resetBombGame();   // currentMapIdx was -1, wraps to 0
+  resetBombGame();
 }
 
 document.addEventListener('DOMContentLoaded', () => {

@@ -1,7 +1,8 @@
 /* ============================================================
-   Life Balance — game-bomb.css  v3
+   Life Balance — game-bomb.css  v4
    "Đại Chiến Bom" — bomb-placing maze arcade mini-game.
-   Full-screen board · 2× D-pad · SVG characters · 5 map themes
+   Full-screen board · 2× D-pad · Sprite-layer characters
+   CSS limb animations via transform-box: view-box
    ============================================================ */
 
 /* ── 1. Game Shell ── */
@@ -28,25 +29,9 @@
   padding: var(--space-sm) var(--space-md);
   box-shadow: var(--shadow-sm);
 }
-
-.bomb-hud__stat {
-  display: flex;
-  align-items: center;
-  gap: var(--space-xs);
-}
-
-.bomb-hud__label {
-  font-size: 11px;
-  text-transform: uppercase;
-  letter-spacing: .6px;
-  color: var(--text-muted);
-}
-
-.bomb-hud__value {
-  font-size: 14px;
-  font-weight: 700;
-  color: var(--text-primary);
-}
+.bomb-hud__stat  { display: flex; align-items: center; gap: var(--space-xs); }
+.bomb-hud__label { font-size: 11px; text-transform: uppercase; letter-spacing: .6px; color: var(--text-muted); }
+.bomb-hud__value { font-size: 14px; font-weight: 700; color: var(--text-primary); }
 
 /* ── 3. Board ── */
 .bomb-board-wrap {
@@ -65,6 +50,7 @@
   border-radius: var(--radius-md);
   overflow: hidden;
   box-shadow: var(--shadow-md);
+  position: relative;
 }
 
 .bomb-cell {
@@ -73,103 +59,171 @@
   justify-content: center;
   font-size: 11px;
   line-height: 1;
-  overflow: hidden;
 }
 
-/* ── Terrain ── */
+/* Terrain */
 .bomb-cell--floor { background: var(--bg-page); }
 .bomb-cell--wall  { background: var(--text-muted); }
 .bomb-cell--soft  { background: var(--earth); }
 
-/* ── 5 Map Themes (soft-block color) ── */
-.bomb-board--map-0 .bomb-cell--soft { background: var(--earth); }   /* 🏙️ Thành Phố — brown */
-.bomb-board--map-1 .bomb-cell--soft { background: var(--wood); }    /* 🌳 Rừng Rậm  — green */
-.bomb-board--map-2 .bomb-cell--soft { background: var(--metal); }   /* 🏜️ Sa Mạc    — gold */
-.bomb-board--map-3 .bomb-cell--soft { background: var(--fire); }    /* 🏯 Pháo Đài  — red */
-.bomb-board--map-4 .bomb-cell--soft { background: var(--water); }   /* 🚀 Vũ Trụ    — blue */
-
-/* Map wall tints */
+/* 5 Map themes */
+.bomb-board--map-0 .bomb-cell--soft { background: var(--earth); }
+.bomb-board--map-1 .bomb-cell--soft { background: var(--wood);  }
 .bomb-board--map-1 .bomb-cell--wall { background: #2e4a2e; }
+.bomb-board--map-2 .bomb-cell--soft { background: var(--metal); }
+.bomb-board--map-3 .bomb-cell--soft { background: var(--fire);  }
+.bomb-board--map-4 .bomb-cell--soft { background: var(--water); }
 .bomb-board--map-4 .bomb-cell--wall { background: #0a1f3c; }
 
-/* ── Entities ── */
-.bomb-cell--player,
-.bomb-cell--enemy {
-  overflow: visible;
-  font-size: 11px;
-}
+/* Items */
+.bomb-cell--bomb    { font-size: 12px; animation: bomb-pulse .5s ease-in-out infinite; }
+.bomb-cell--powerup { font-size: 12px; animation: bomb-powerup-pulse 1s ease-in-out infinite; }
+.bomb-cell--blast   { background: var(--danger); font-size: 12px; }
 
-/* SVG character sizing */
-.bomb-cell--player svg,
-.bomb-cell--enemy svg {
-  width: 90%;
-  height: 90%;
-  display: block;
-  pointer-events: none;
-  overflow: visible;
-}
-
-.bomb-cell--bomb {
-  font-size: 12px;
-  animation: bomb-pulse .5s ease-in-out infinite;
-}
-
-.bomb-cell--powerup {
-  font-size: 12px;
-  animation: bomb-powerup-pulse 1s ease-in-out infinite;
-}
-
-@keyframes bomb-powerup-pulse {
-  0%, 100% { opacity: 1; }
-  50%       { opacity: .5; }
-}
-
-/* Blast — declared last to win cascade */
-.bomb-cell--blast {
-  background: var(--danger);
-  font-size: 12px;
-}
-
+@keyframes bomb-powerup-pulse { 0%,100%{opacity:1} 50%{opacity:.45} }
 @keyframes bomb-pulse {
-  0%, 100% { box-shadow: inset 0 0 0 1px var(--danger); }
-  50%       { box-shadow: inset 0 0 6px 2px var(--danger); }
+  0%,100% { box-shadow: inset 0 0 0 1px var(--danger); }
+  50%     { box-shadow: inset 0 0 7px 2px var(--danger); }
 }
 
-/* ── 4. Overlay (win / lose) ── */
+/* ── 4. Sprite Layer ── */
+/* Sits inside .bomb-board-wrap, offset by board border so sprites
+   align exactly with cell content areas */
+.bomb-sprite-layer {
+  position: absolute;
+  left: 2px; right: 2px; top: 2px; bottom: 2px;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.bomb-sprite {
+  position: absolute;
+  width:  calc(100% / 13);
+  height: calc(100% / 11);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  /* Smooth glide between cells */
+  transition: left 0.1s linear, top 0.1s linear;
+  will-change: left, top;
+}
+
+.bomb-sprite svg {
+  width: 88%;
+  height: 88%;
+  display: block;
+  overflow: visible;
+}
+
+/* ── 4a. Limb Transform Pivots (view-box coords = SVG user units) ── */
+
+/* Player */
+.bomb-sprite--player .bomb-arm-l {
+  transform-box: view-box;
+  transform-origin: 7px 11px;
+}
+.bomb-sprite--player .bomb-arm-r {
+  transform-box: view-box;
+  transform-origin: 13px 11px;
+}
+.bomb-sprite--player .bomb-leg-l {
+  transform-box: view-box;
+  transform-origin: 8.5px 16px;
+}
+.bomb-sprite--player .bomb-leg-r {
+  transform-box: view-box;
+  transform-origin: 11.5px 16px;
+}
+
+/* Enemy */
+.bomb-sprite--enemy .bomb-body {
+  transform-box: view-box;
+  transform-origin: 10px 19px;   /* bottom-centre of body — sway pivot */
+}
+.bomb-sprite--enemy .bomb-leg-l {
+  transform-box: view-box;
+  transform-origin: 7px 18.5px;
+}
+.bomb-sprite--enemy .bomb-leg-r {
+  transform-box: view-box;
+  transform-origin: 13px 18.5px;
+}
+
+/* ── 4b. Walk Animations ── */
+
+/* Player: arms and legs swing opposite phase */
+.bomb-sprite--player.bomb-sprite--walking .bomb-leg-l {
+  animation: bomb-leg-swing 0.22s ease-in-out infinite alternate;
+}
+.bomb-sprite--player.bomb-sprite--walking .bomb-leg-r {
+  animation: bomb-leg-swing 0.22s ease-in-out infinite alternate-reverse;
+}
+.bomb-sprite--player.bomb-sprite--walking .bomb-arm-l {
+  animation: bomb-arm-swing 0.22s ease-in-out infinite alternate-reverse;
+}
+.bomb-sprite--player.bomb-sprite--walking .bomb-arm-r {
+  animation: bomb-arm-swing 0.22s ease-in-out infinite alternate;
+}
+
+/* Enemy: body sways always; legs swing when walking */
+.bomb-sprite--enemy .bomb-body {
+  animation: enemy-idle-sway 0.95s ease-in-out infinite alternate;
+}
+.bomb-sprite--enemy.bomb-sprite--walking .bomb-body {
+  animation-play-state: paused;  /* freeze sway while walking */
+}
+.bomb-sprite--enemy.bomb-sprite--walking .bomb-leg-l {
+  animation: bomb-leg-swing 0.28s ease-in-out infinite alternate;
+}
+.bomb-sprite--enemy.bomb-sprite--walking .bomb-leg-r {
+  animation: bomb-leg-swing 0.28s ease-in-out infinite alternate-reverse;
+}
+
+@keyframes bomb-leg-swing {
+  from { transform: rotate(-24deg); }
+  to   { transform: rotate(24deg);  }
+}
+@keyframes bomb-arm-swing {
+  from { transform: rotate(-20deg); }
+  to   { transform: rotate(20deg);  }
+}
+@keyframes enemy-idle-sway {
+  from { transform: rotate(-4deg); }
+  to   { transform: rotate(4deg);  }
+}
+
+/* ── 4c. Place-Bomb Squash ── */
+.bomb-sprite--placing {
+  animation: sprite-place-bomb 0.28s cubic-bezier(.34,1.56,.64,1);
+}
+@keyframes sprite-place-bomb {
+  0%   { transform: scale(1);    }
+  35%  { transform: scale(0.80) translateY(3%); }
+  100% { transform: scale(1);    }
+}
+
+/* ── 4d. Facing Direction ── */
+.bomb-sprite--facing-left svg {
+  transform: scaleX(-1);
+}
+
+/* ── 5. Overlay ── */
 .bomb-overlay {
   position: absolute;
   inset: 0;
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(10, 10, 10, .88);
+  background: rgba(10,10,10,.88);
   border-radius: var(--radius-md);
-  z-index: 5;
+  z-index: 10;
 }
-
 .bomb-overlay[hidden] { display: none; }
 
-.bomb-overlay__card {
-  text-align: center;
-  padding: var(--space-lg);
-}
-
+.bomb-overlay__card  { text-align: center; padding: var(--space-lg); }
 .bomb-overlay__icon  { font-size: 44px; margin-bottom: var(--space-sm); }
-
-.bomb-overlay__title {
-  font-size: 20px;
-  font-weight: 700;
-  color: var(--text-primary);
-  margin-bottom: var(--space-xs);
-}
-
-.bomb-overlay__text {
-  font-size: 13px;
-  color: var(--text-secondary);
-  margin: 0 auto var(--space-md);
-  max-width: 260px;
-}
-
+.bomb-overlay__title { font-size: 20px; font-weight: 700; color: var(--text-primary); margin-bottom: var(--space-xs); }
+.bomb-overlay__text  { font-size: 13px; color: var(--text-secondary); margin: 0 auto var(--space-md); max-width: 260px; }
 .bomb-overlay__btn {
   background: var(--tier-bronze);
   color: var(--text-primary);
@@ -182,9 +236,9 @@
   transition: all var(--transition);
 }
 .bomb-overlay__btn:hover  { filter: brightness(1.15); }
-.bomb-overlay__btn:active { filter: brightness(.9); }
+.bomb-overlay__btn:active { filter: brightness(.9);   }
 
-/* ── 5. Controls (D-pad 2× + bomb button) ── */
+/* ── 6. Controls ── */
 .bomb-controls {
   display: flex;
   align-items: center;
@@ -200,7 +254,6 @@
   gap: 5px;
   flex-shrink: 0;
 }
-
 .bomb-dpad__btn {
   background: var(--bg-card);
   border: 2px solid var(--tier-bronze);
@@ -217,15 +270,13 @@
   user-select: none;
 }
 .bomb-dpad__btn:active { background: var(--tier-bronze-tint); }
-
 .bomb-dpad__btn--up    { grid-column: 2; grid-row: 1; }
 .bomb-dpad__btn--left  { grid-column: 1; grid-row: 2; }
 .bomb-dpad__btn--right { grid-column: 3; grid-row: 2; }
 .bomb-dpad__btn--down  { grid-column: 2; grid-row: 3; }
 
 .bomb-btn-place {
-  width: 88px;
-  height: 88px;
+  width: 88px; height: 88px;
   flex-shrink: 0;
   border-radius: 50%;
   border: 2px solid var(--tier-bronze);
@@ -241,11 +292,3 @@
   justify-content: center;
 }
 .bomb-btn-place:active { background: var(--tier-bronze); }
-
-/* ── 6. Map label chip (below board) ── */
-.bomb-map-label {
-  font-size: 11px;
-  color: var(--text-muted);
-  text-align: center;
-  margin-top: calc(-1 * var(--space-xs));
-}
