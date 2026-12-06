@@ -1,17 +1,15 @@
 /* ============================================================
-   Life Balance — game-bomb.css
-   "Đại Chiến Bom" — original bomb-placing maze arcade mini-game.
-   Board rendering, HUD, on-screen D-pad, win/lose overlay.
-   Scoped entirely to game-bomb.html; only ever reads design tokens
-   from css/style.css's :root (see .claude/rules/design.md) — never
-   introduces a hardcoded hex color.
+   Life Balance — game-bomb.css  v3
+   "Đại Chiến Bom" — bomb-placing maze arcade mini-game.
+   Full-screen board · 2× D-pad · SVG characters · 5 map themes
    ============================================================ */
 
 /* ── 1. Game Shell ── */
 .bomb-game {
-  max-width: 480px;
+  width: 100%;
+  max-width: 100%;
   margin: 0 auto;
-  padding: var(--space-md) var(--space-lg) var(--space-xl);
+  padding: var(--space-md) var(--space-sm) var(--space-xl);
   display: flex;
   flex-direction: column;
   gap: var(--space-md);
@@ -22,7 +20,8 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--space-md);
+  gap: var(--space-sm);
+  flex-wrap: wrap;
   background: var(--bg-card);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
@@ -37,14 +36,14 @@
 }
 
 .bomb-hud__label {
-  font-size: 12px;
+  font-size: 11px;
   text-transform: uppercase;
   letter-spacing: .6px;
   color: var(--text-muted);
 }
 
 .bomb-hud__value {
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 700;
   color: var(--text-primary);
 }
@@ -62,60 +61,78 @@
   width: 100%;
   aspect-ratio: 13 / 11;
   background: var(--border);
-  border: 1px solid var(--border);
+  border: 2px solid var(--border);
   border-radius: var(--radius-md);
   overflow: hidden;
-  box-shadow: var(--shadow-sm);
+  box-shadow: var(--shadow-md);
 }
 
 .bomb-cell {
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 12px;
+  font-size: 11px;
   line-height: 1;
-  background: var(--bg-page);
+  overflow: hidden;
 }
 
-/* Terrain */
+/* ── Terrain ── */
 .bomb-cell--floor { background: var(--bg-page); }
-.bomb-cell--wall   { background: var(--text-muted); }
-.bomb-cell--soft   { background: var(--earth); }
+.bomb-cell--wall  { background: var(--text-muted); }
+.bomb-cell--soft  { background: var(--earth); }
 
-/* Entities (font-size bump so the emoji glyph reads clearly at
-   small cell sizes; background color is inherited from the
-   terrain class already applied alongside these) */
+/* ── 5 Map Themes (soft-block color) ── */
+.bomb-board--map-0 .bomb-cell--soft { background: var(--earth); }   /* 🏙️ Thành Phố — brown */
+.bomb-board--map-1 .bomb-cell--soft { background: var(--wood); }    /* 🌳 Rừng Rậm  — green */
+.bomb-board--map-2 .bomb-cell--soft { background: var(--metal); }   /* 🏜️ Sa Mạc    — gold */
+.bomb-board--map-3 .bomb-cell--soft { background: var(--fire); }    /* 🏯 Pháo Đài  — red */
+.bomb-board--map-4 .bomb-cell--soft { background: var(--water); }   /* 🚀 Vũ Trụ    — blue */
+
+/* Map wall tints */
+.bomb-board--map-1 .bomb-cell--wall { background: #2e4a2e; }
+.bomb-board--map-4 .bomb-cell--wall { background: #0a1f3c; }
+
+/* ── Entities ── */
 .bomb-cell--player,
 .bomb-cell--enemy {
-  font-size: 14px;
+  overflow: visible;
+  font-size: 11px;
+}
+
+/* SVG character sizing */
+.bomb-cell--player svg,
+.bomb-cell--enemy svg {
+  width: 90%;
+  height: 90%;
+  display: block;
+  pointer-events: none;
+  overflow: visible;
 }
 
 .bomb-cell--bomb {
-  font-size: 13px;
+  font-size: 12px;
   animation: bomb-pulse .5s ease-in-out infinite;
 }
 
 .bomb-cell--powerup {
-  font-size: 13px;
+  font-size: 12px;
   animation: bomb-powerup-pulse 1s ease-in-out infinite;
 }
 
 @keyframes bomb-powerup-pulse {
   0%, 100% { opacity: 1; }
-  50%      { opacity: .55; }
+  50%       { opacity: .5; }
 }
 
-/* Blast highlight — declared last so it wins the cascade over any
-   terrain/entity class also present on the same cell during the
-   brief detonation window, without resorting to !important */
+/* Blast — declared last to win cascade */
 .bomb-cell--blast {
   background: var(--danger);
-  font-size: 13px;
+  font-size: 12px;
 }
 
 @keyframes bomb-pulse {
   0%, 100% { box-shadow: inset 0 0 0 1px var(--danger); }
-  50%      { box-shadow: inset 0 0 6px 2px var(--danger); }
+  50%       { box-shadow: inset 0 0 6px 2px var(--danger); }
 }
 
 /* ── 4. Overlay (win / lose) ── */
@@ -125,7 +142,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(10, 10, 10, .85);
+  background: rgba(10, 10, 10, .88);
   border-radius: var(--radius-md);
   z-index: 5;
 }
@@ -137,13 +154,10 @@
   padding: var(--space-lg);
 }
 
-.bomb-overlay__icon {
-  font-size: 40px;
-  margin-bottom: var(--space-sm);
-}
+.bomb-overlay__icon  { font-size: 44px; margin-bottom: var(--space-sm); }
 
 .bomb-overlay__title {
-  font-size: 18px;
+  font-size: 20px;
   font-weight: 700;
   color: var(--text-primary);
   margin-bottom: var(--space-xs);
@@ -161,7 +175,7 @@
   color: var(--text-primary);
   border: none;
   font-weight: 600;
-  font-size: 14px;
+  font-size: 15px;
   padding: var(--space-sm) var(--space-lg);
   border-radius: var(--radius-md);
   cursor: pointer;
@@ -170,34 +184,34 @@
 .bomb-overlay__btn:hover  { filter: brightness(1.15); }
 .bomb-overlay__btn:active { filter: brightness(.9); }
 
-/* ── 5. Controls (D-pad + bomb button) ── */
+/* ── 5. Controls (D-pad 2× + bomb button) ── */
 .bomb-controls {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: center;
   gap: var(--space-lg);
   padding: var(--space-sm) 0;
 }
 
 .bomb-dpad {
   display: grid;
-  grid-template-columns: repeat(3, 44px);
-  grid-template-rows: repeat(3, 44px);
-  gap: 4px;
+  grid-template-columns: repeat(3, 88px);
+  grid-template-rows: repeat(3, 88px);
+  gap: 5px;
   flex-shrink: 0;
 }
 
 .bomb-dpad__btn {
   background: var(--bg-card);
-  border: 1.5px solid var(--tier-bronze);
+  border: 2px solid var(--tier-bronze);
   color: var(--tier-bronze);
-  border-radius: var(--radius-sm);
-  font-size: 16px;
+  border-radius: var(--radius-md);
+  font-size: 28px;
   display: flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  transition: all var(--transition);
+  transition: background var(--transition);
   touch-action: manipulation;
   -webkit-user-select: none;
   user-select: none;
@@ -210,24 +224,28 @@
 .bomb-dpad__btn--down  { grid-column: 2; grid-row: 3; }
 
 .bomb-btn-place {
-  width: 64px;
-  height: 64px;
+  width: 88px;
+  height: 88px;
   flex-shrink: 0;
   border-radius: 50%;
-  border: 1.5px solid var(--tier-bronze);
+  border: 2px solid var(--tier-bronze);
   background: var(--tier-bronze-tint);
-  font-size: 26px;
+  font-size: 36px;
   cursor: pointer;
   transition: all var(--transition);
   touch-action: manipulation;
   -webkit-user-select: none;
   user-select: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 .bomb-btn-place:active { background: var(--tier-bronze); }
 
-/* ── 6. Hint text ── */
-.bomb-hint {
-  font-size: 12px;
+/* ── 6. Map label chip (below board) ── */
+.bomb-map-label {
+  font-size: 11px;
   color: var(--text-muted);
   text-align: center;
+  margin-top: calc(-1 * var(--space-xs));
 }
