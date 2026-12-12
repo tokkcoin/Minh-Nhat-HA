@@ -10,6 +10,11 @@ This log can only contain messages that were actually sent to me (Claude) in a c
 
 ---
 
+## 6. 2026-12-12
+
+> bỏ hiện thông báo khi ăn các items tăng sức mạnh như "giầy , thêm boom, thêm khoảng cách nổ mìn" thêm các item như tăng tốc tối đa trong 10s và items ăn vô bị choáng,
+> các npc cũng biết ăn các items này
+
 ## 5. 2026-12-12
 
 > nhân vật không thông minh, ngoại hình vẫn còn  xấu quá

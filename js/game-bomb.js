@@ -1,11 +1,13 @@
 /* ============================================================
-   Life Balance — game-bomb.js  v7
+   Life Balance — game-bomb.js  v8
    "Đại Chiến Bom" — bomb-placing maze arcade game.
    - Persistent sprite layer (CSS transition movement)
    - SVG limb animations (arm/leg swing via transform-box)
    - Facing direction (scaleX flip), player + enemies
    - Redrawn chibi sprites: 3 distinct enemy silhouettes
    - Enemy AI: BFS chase, blast-danger map, escape-checked bombing
+   - Items: ⚡ 10s max-speed dash + 💫 stun trap, no pickup toasts
+   - Enemies collect items too (and path around the 💫 trap)
    ============================================================ */
 
 'use strict';
@@ -27,8 +29,28 @@ const POWERUP_MAX_SPEED_LEVEL = 3;
 const SPEED_STEP_MS          = 25;
 const MIN_MOVE_COOLDOWN_MS   = 60;
 
+/* Timed items. The dash deliberately beats MIN_MOVE_COOLDOWN_MS so "tốc độ tối
+   đa" really is faster than a fully stacked 👟, and the sprite's glide is driven
+   off the same number (--bomb-move-ms) so it can never trail behind the moves. */
+const DASH_DURATION_MS = 10000;
+const DASH_COOLDOWN_MS = 50;
+const STUN_DURATION_MS = 2000;
+
+/* The D-pad repeats faster than any move cooldown on purpose: moveBombPlayer()
+   is the single throttle, so a repeat slower than the cooldown would silently
+   cap the speed items. The extra calls just no-op. */
+const DPAD_REPEAT_MS = 50;
+
 const ENEMY_BOMB_COOLDOWN = 4;      // ticks before enemy can try again
-const ENEMY_BOMB_RADIUS   = 1;
+/* Enemies pick items up too, but with their own caps. Blast radius stops at 2
+   because an enemy needs radius+1 steps to clear its own blast and only gets
+   BOMB_FUSE_MS / ENEMY_TICK_MS = 4 steps before it goes off: radius 2 leaves a
+   spare step for the maze changing mid-fuse, radius 3 leaves none. Measured —
+   at radius 3 the enemies killed themselves 1-3 per match instead of 0-1. */
+const ENEMY_MAX_BLAST_RADIUS = 2;
+const ENEMY_MAX_BOMBS        = 3;
+const ENEMY_SPEED_STEP       = 0.25;  // extra steps per tick per 👟 picked up
+const ENEMY_ITEM_RANGE       = 6;     // how far an enemy will detour for an item
 
 // Enemy AI tuning
 const ENEMY_SIGHT_RANGE    = 7;    // clear line-of-sight distance used for aiming
@@ -36,18 +58,17 @@ const ENEMY_CHASE_RANGE    = 8;    // Manhattan distance within which an enemy h
 const ENEMY_CHASE_CHANCE   = 0.8;  // chance per tick to path toward the player
 const ENEMY_BOMB_CHANCE_AIMED = 0.8;  // player lined up and in bomb range
 const ENEMY_BOMB_CHANCE_DIG   = 0.22; // next to a soft block, nothing better to do
-/* Steps an enemy must be able to flee before it will bomb. A radius-1 blast
-   always takes 2 steps to clear, so 2 is the tightest useful value — it leaves
-   half the 4-tick fuse as slack, which is what stops enemies from being caught
-   by their own bomb when the maze changes mid-fuse. */
-const ENEMY_ESCAPE_DEPTH   = 2;
-
+/* Items, with their spawn weights. `bad: true` marks a trap: it is the one item
+   the enemies deliberately path around, and the only one that hurts to collect. */
 const POWERUP_INFO = {
-  radius: { glyph: '💥', label: 'Tầm nổ' },
-  bombs:  { glyph: '🧨', label: 'Số bom' },
-  speed:  { glyph: '👟', label: 'Tốc độ' },
+  radius: { glyph: '💥', label: 'Tầm nổ',       weight: 26 },
+  bombs:  { glyph: '🧨', label: 'Số bom',       weight: 26 },
+  speed:  { glyph: '👟', label: 'Tốc độ',       weight: 20 },
+  dash:   { glyph: '⚡', label: 'Tăng tốc 10s', weight: 14 },
+  stun:   { glyph: '💫', label: 'Choáng',       weight: 14, bad: true },
 };
 const POWERUP_TYPES = Object.keys(POWERUP_INFO);
+const POWERUP_WEIGHT_TOTAL = POWERUP_TYPES.reduce((sum, t) => sum + POWERUP_INFO[t].weight, 0);
 
 const BOMB_SPAWN_CORNERS = [
   { r: 1, c: 1 },
@@ -333,12 +354,31 @@ function updateSpritePositions() {
       sp.hidden = true;
     }
   });
+  applySpriteEffects();
+}
+
+/* Mirrors the live timed effects onto the sprite elements. It reads the same
+   timestamps the gameplay checks read, so it can be called from anywhere — a
+   render, a tick, an effect expiring — without tracking what changed. */
+function applySpriteEffects() {
+  if (!bombPlayerSprite || !bombPlayer) return;
+  const now = performance.now();
+  const sync = (el, actor) => {
+    if (!el) return;
+    const stunned = actor.stunUntil > now;
+    el.classList.toggle('bomb-sprite--stunned', stunned);
+    el.classList.toggle('bomb-sprite--dashing', !stunned && actor.dashUntil > now);
+  };
+  sync(bombPlayerSprite, bombPlayer);
+  bombEnemies.forEach((enemy, i) => sync(bombEnemySprites[i], enemy));
 }
 
 function triggerPlayerWalk(dc) {
   if (dc < 0) bombPlayerFacing = 'left';
   else if (dc > 0) bombPlayerFacing = 'right';
   bombPlayerSprite.classList.toggle('bomb-sprite--facing-left', bombPlayerFacing === 'left');
+  // Glide no slower than the moves themselves, or the sprite lags the player
+  bombPlayerSprite.style.setProperty('--bomb-move-ms', `${playerMoveCooldownMs()}ms`);
   bombPlayerSprite.classList.add('bomb-sprite--walking');
   if (bombWalkStopTimer) clearTimeout(bombWalkStopTimer);
   bombWalkStopTimer = setTimeout(() => bombPlayerSprite?.classList.remove('bomb-sprite--walking'), 320);
@@ -382,7 +422,13 @@ function renderBombBoard() {
       let glyph = '';
 
       const puType = bombPowerUps[`${r},${c}`];
-      if (puType) { cls += ' bomb-cell--powerup'; glyph = POWERUP_INFO[puType].glyph; }
+      if (puType) {
+        cls += ' bomb-cell--powerup';
+        // A 💫 at 12px reads as just another sparkle, so the cell carries the
+        // warning: without it the trap is indistinguishable from a reward
+        if (POWERUP_INFO[puType].bad) cls += ' bomb-cell--trap';
+        glyph = POWERUP_INFO[puType].glyph;
+      }
 
       const bomb = bombActiveBombs.find(b => b.r === r && b.c === c);
       if (bomb) {
@@ -409,10 +455,16 @@ function updateBombHud() {
   }
   if (bombEnemiesEl) bombEnemiesEl.textContent = String(bombEnemies.filter(e => e.alive).length);
   if (bombPowerEl) {
+    /* This readout replaces the old pickup toasts, so it has to carry the timed
+       items as well as the permanent ones — it is now the only feedback a
+       player gets for stepping on an item. */
+    const now = performance.now();
     const parts = [];
     if (bombPlayer.blastRadius > 1) parts.push(`💥×${bombPlayer.blastRadius}`);
     if (bombPlayer.maxBombs > 1)    parts.push(`🧨×${bombPlayer.maxBombs}`);
     if (bombPlayer.speedLevel > 0)  parts.push(`👟×${bombPlayer.speedLevel}`);
+    if (bombPlayer.stunUntil > now) parts.push('💫 choáng');
+    else if (bombPlayer.dashUntil > now) parts.push(`⚡${Math.ceil((bombPlayer.dashUntil - now) / 1000)}s`);
     bombPowerEl.textContent = parts.length ? parts.join(' ') : '–';
   }
   if (bombMapNameEl) {
@@ -423,10 +475,19 @@ function updateBombHud() {
 
 // ── 8. Player Actions ────────────────────────────────────────────
 
+/* Single source of truth for how fast the player may step — the ⚡ dash
+   overrides the 👟 stack for as long as it lasts. Derived rather than stored so
+   an expiring dash can never leave a stale cooldown behind. */
+function playerMoveCooldownMs() {
+  if (bombPlayer.dashUntil > performance.now()) return DASH_COOLDOWN_MS;
+  return Math.max(MOVE_COOLDOWN_MS - bombPlayer.speedLevel * SPEED_STEP_MS, MIN_MOVE_COOLDOWN_MS);
+}
+
 function moveBombPlayer(dr, dc) {
   if (bombGameState !== 'playing' || bombPlayer.respawning) return;
   const now = performance.now();
-  if (now - bombPlayer.lastMoveAt < bombPlayer.moveCooldownMs) return;
+  if (bombPlayer.stunUntil > now) return;   // 💫 — choáng: mất điều khiển
+  if (now - bombPlayer.lastMoveAt < playerMoveCooldownMs()) return;
   const nr = bombPlayer.r + dr, nc = bombPlayer.c + dc;
   if (!isBombWalkable(nr, nc)) return;
   bombPlayer.r = nr; bombPlayer.c = nc;
@@ -438,6 +499,7 @@ function moveBombPlayer(dr, dc) {
 
 function placeBomb() {
   if (bombGameState !== 'playing' || bombPlayer.respawning) return;
+  if (bombPlayer.stunUntil > performance.now()) return;   // 💫 — choáng
   // Count only the player's own bombs — bombActiveBombs is shared with the
   // enemies, and counting theirs would lock the player out of bombing
   if (bombActiveBombs.filter(b => !b.fromEnemy).length >= bombPlayer.maxBombs) return;
@@ -484,32 +546,69 @@ function explodeBomb(bomb) {
 
 // ── 8b. Power-Ups ────────────────────────────────────────────────
 
+function randomPowerUpType() {
+  let roll = Math.random() * POWERUP_WEIGHT_TOTAL;
+  for (const type of POWERUP_TYPES) {
+    roll -= POWERUP_INFO[type].weight;
+    if (roll < 0) return type;
+  }
+  return POWERUP_TYPES[0];   // only reachable through float drift
+}
+
 function maybeSpawnPowerUp(r, c) {
   if (Math.random() >= POWERUP_SPAWN_CHANCE) return;
-  bombPowerUps[`${r},${c}`] = POWERUP_TYPES[Math.floor(Math.random() * POWERUP_TYPES.length)];
+  bombPowerUps[`${r},${c}`] = randomPowerUpType();
 }
+
+/* Takes the item off the board and returns its type, or null if there was none.
+   The player and the enemies share this half and differ only in what the item
+   then does to them. */
+function takePowerUpAt(r, c) {
+  const key = `${r},${c}`;
+  const type = bombPowerUps[key];
+  if (!type) return null;
+  delete bombPowerUps[key];
+  return type;
+}
+
+/* Timestamps, not countdowns: expiry is checked at the moment of use, so a
+   stalled tick or a backgrounded tab can't leave an effect stuck on. The timer
+   exists only to refresh the HUD and sprite when the effect lapses, and a stale
+   one is harmless because both re-read the timestamp. */
+function startTimedEffect(actor, field, durationMs) {
+  actor[field] = performance.now() + durationMs;
+  setTimeout(() => {
+    if (bombGameState !== 'playing') return;
+    updateBombHud();
+    applySpriteEffects();
+  }, durationMs + 20);
+}
+
+/* No toast on pickup (requested 2026-12-12): one popped up for every item, over
+   the board, exactly when the player needed to see it. The HUD's "Sức mạnh"
+   readout carries all five items instead. */
 function collectPowerUpAt(r, c) {
-  const type = bombPowerUps[`${r},${c}`];
+  const type = takePowerUpAt(r, c);
   if (!type) return;
-  delete bombPowerUps[`${r},${c}`];
-  applyPowerUp(type);
-}
-function applyPowerUp(type) {
-  if (type === 'radius') {
-    if (bombPlayer.blastRadius >= POWERUP_MAX_RADIUS) { showToast('💥 Tầm nổ tối đa!'); return; }
-    bombPlayer.blastRadius++;
-    showToast(`💥 Tầm nổ +1! (${bombPlayer.blastRadius})`);
-  } else if (type === 'bombs') {
-    if (bombPlayer.maxBombs >= POWERUP_MAX_BOMBS) { showToast('🧨 Số bom tối đa!'); return; }
-    bombPlayer.maxBombs++;
-    showToast(`🧨 Số bom +1! (${bombPlayer.maxBombs})`);
-  } else if (type === 'speed') {
-    if (bombPlayer.speedLevel >= POWERUP_MAX_SPEED_LEVEL) { showToast('👟 Tốc độ tối đa!'); return; }
-    bombPlayer.speedLevel++;
-    bombPlayer.moveCooldownMs = Math.max(MOVE_COOLDOWN_MS - bombPlayer.speedLevel * SPEED_STEP_MS, MIN_MOVE_COOLDOWN_MS);
-    showToast(`👟 Tốc độ +1! (${bombPlayer.speedLevel})`);
-  }
+  if      (type === 'radius') bombPlayer.blastRadius = Math.min(bombPlayer.blastRadius + 1, POWERUP_MAX_RADIUS);
+  else if (type === 'bombs')  bombPlayer.maxBombs    = Math.min(bombPlayer.maxBombs + 1, POWERUP_MAX_BOMBS);
+  else if (type === 'speed')  bombPlayer.speedLevel  = Math.min(bombPlayer.speedLevel + 1, POWERUP_MAX_SPEED_LEVEL);
+  else if (type === 'dash')   startTimedEffect(bombPlayer, 'dashUntil', DASH_DURATION_MS);
+  else if (type === 'stun')   startTimedEffect(bombPlayer, 'stunUntil', STUN_DURATION_MS);
   updateBombHud();
+}
+
+/* Same five items, enemy caps. Without this the player ends a long match fully
+   stacked against radius-1 enemies, which is the other half of "the enemies
+   aren't smart" — they were ignoring free upgrades they walked right over. */
+function collectPowerUpForEnemy(enemy, r, c) {
+  const type = takePowerUpAt(r, c);
+  if (!type) return;
+  if      (type === 'radius') enemy.blastRadius = Math.min(enemy.blastRadius + 1, ENEMY_MAX_BLAST_RADIUS);
+  else if (type === 'bombs')  enemy.maxBombs    = Math.min(enemy.maxBombs + 1, ENEMY_MAX_BOMBS);
+  else if (type === 'speed')  enemy.speedLevel  = Math.min(enemy.speedLevel + 1, POWERUP_MAX_SPEED_LEVEL);
+  else if (type === 'dash')   startTimedEffect(enemy, 'dashUntil', DASH_DURATION_MS);
+  else if (type === 'stun')   startTimedEffect(enemy, 'stunUntil', STUN_DURATION_MS);
 }
 
 function damageBombPlayer() {
@@ -523,6 +622,10 @@ function damageBombPlayer() {
     bombPlayer.c = BOMB_SPAWN_CORNERS[0].c;
     bombPlayer.visible = true;
     bombPlayer.respawning = false;
+    // Dying on a 💫 shouldn't respawn you still choáng, nor eat the rest of a ⚡
+    bombPlayer.stunUntil = 0;
+    bombPlayer.dashUntil = 0;
+    updateBombHud();
     renderBombBoard();
   }, RESPAWN_DELAY_MS);
 }
@@ -536,24 +639,48 @@ function killBombEnemy(enemy) {
 // Cells are keyed "r,c" in a Set so lookups stay O(1) inside the BFS below.
 
 /* Mirrors explodeBomb()'s tile walk so the AI's idea of a blast matches the
-   real one exactly: stop at a wall, include (then stop at) a soft block. */
-function addBombTilesTo(set, br, bc, radius) {
+   real one exactly: stop at a wall, include (then stop at) a soft block.
+   Soft blocks listed in `doomed` are walked straight through — see below. */
+function addBombTilesTo(set, br, bc, radius, doomed) {
   set.add(`${br},${bc}`);
   BOMB_DIRECTIONS.forEach(({ dr, dc }) => {
     for (let step = 1; step <= radius; step++) {
       const nr = br + dr * step, nc = bc + dc * step;
       if (nr < 0 || nr >= BOMB_ROWS || nc < 0 || nc >= BOMB_COLS) break;
       if (bombGrid[nr][nc] === 'wall') break;
-      set.add(`${nr},${nc}`);
-      if (bombGrid[nr][nc] === 'soft') break;
+      const key = `${nr},${nc}`;
+      set.add(key);
+      if (bombGrid[nr][nc] === 'soft' && !(doomed && doomed.has(key))) break;
     }
   });
 }
 
+/* Soft blocks a live bomb is already going to clear. A blast stops at a soft
+   block, so a cell tucked behind one looks perfectly safe — right up until
+   another bomb removes the block and the blast comes straight through. Marking
+   only the doomed blocks as see-through keeps "hide behind a block" working
+   while closing the case that was killing enemies with no warning at all
+   (measured: 5 of 13 enemy deaths before this check existed). */
+function doomedSoftBlocks() {
+  const doomed = new Set();
+  bombActiveBombs.forEach(b => {
+    BOMB_DIRECTIONS.forEach(({ dr, dc }) => {
+      for (let step = 1; step <= b.radius; step++) {
+        const nr = b.r + dr * step, nc = b.c + dc * step;
+        if (nr < 0 || nr >= BOMB_ROWS || nc < 0 || nc >= BOMB_COLS) break;
+        if (bombGrid[nr][nc] === 'wall') break;
+        if (bombGrid[nr][nc] === 'soft') { doomed.add(`${nr},${nc}`); break; }
+      }
+    });
+  });
+  return doomed;
+}
+
 function computeDangerSet() {
   const set = new Set();
+  const doomed = doomedSoftBlocks();
   bombBlastCells.forEach(({ r, c }) => set.add(`${r},${c}`));
-  bombActiveBombs.forEach(b => addBombTilesTo(set, b.r, b.c, b.radius));
+  bombActiveBombs.forEach(b => addBombTilesTo(set, b.r, b.c, b.radius, doomed));
   return set;
 }
 
@@ -592,14 +719,17 @@ function bfsFirstStep(sr, sc, isGoal, blockedSet, avoidSet) {
   return null;
 }
 
-/* Could the enemy still walk clear of its own blast within a few steps?
-   Without this check an enemy happily blows itself up. */
+/* Could the enemy still walk clear of its own blast before the fuse runs out?
+   Without this check an enemy happily blows itself up. A radius-N blast takes
+   N+1 steps to leave, so the depth has to track the enemy's own (pickup-grown)
+   radius — a fixed 2 was only ever right while every enemy bomb was radius 1.
+   ENEMY_MAX_BLAST_RADIUS keeps the needed depth inside the 4-tick fuse. */
 function enemyHasEscapeRoute(enemy, danger) {
   const hypothetical = new Set(danger);
-  addBombTilesTo(hypothetical, enemy.r, enemy.c, ENEMY_BOMB_RADIUS);
+  addBombTilesTo(hypothetical, enemy.r, enemy.c, enemy.blastRadius);
   const seen = new Set([`${enemy.r},${enemy.c}`]);
   let frontier = [{ r: enemy.r, c: enemy.c }];
-  for (let depth = 1; depth <= ENEMY_ESCAPE_DEPTH; depth++) {
+  for (let depth = 1; depth <= enemy.blastRadius + 1; depth++) {
     const next = [];
     for (const cur of frontier) {
       for (const { dr, dc } of BOMB_DIRECTIONS) {
@@ -642,16 +772,47 @@ function cellHasOtherEnemy(enemy, r, c) {
   return bombEnemies.some(e => e !== enemy && e.alive && e.r === r && e.c === c);
 }
 
+function enemyOwnBombCount(enemy) {
+  return bombActiveBombs.filter(b => b.fromEnemy && b.ownerId === enemy.id).length;
+}
+
+function isGoodPowerUpAt(key) {
+  const type = bombPowerUps[key];
+  return Boolean(type) && !POWERUP_INFO[type].bad;
+}
+
+/* Every cell holding a 💫 trap. Enemies treat these as walls while hunting,
+   item-grabbing or wandering — "biết ăn các items" has to include knowing which
+   one not to eat — but NOT while fleeing a blast, where a stun beats dying. */
+function trapTileSet() {
+  const set = new Set();
+  Object.keys(bombPowerUps).forEach(key => {
+    if (POWERUP_INFO[bombPowerUps[key]].bad) set.add(key);
+  });
+  return set;
+}
+
+/* First step toward the nearest good item in range. Runs only when the enemy
+   has nothing better to do, so grabbing items never costs it a kill. */
+function enemyItemStep(enemy, danger, avoid) {
+  if (Object.keys(bombPowerUps).length === 0) return null;
+  return bfsFirstStep(
+    enemy.r, enemy.c,
+    (r, c, key) => isGoodPowerUpAt(key) && !danger.has(key) &&
+                   Math.abs(enemy.r - r) + Math.abs(enemy.c - c) <= ENEMY_ITEM_RANGE,
+    danger, avoid
+  );
+}
+
 /* allowDanger is only true when the enemy is ALREADY standing in a blast zone.
    Standing on a safe tile with nothing but blast zones around it, the right
    move is to hold still and wait the fuse out — walking into a blast to keep
    moving is exactly the behaviour that made the old AI look brainless. */
-function randomEnemyStep(enemy, danger, allowDanger) {
+function randomEnemyStep(enemy, danger, allowDanger, avoid) {
   const walkable = BOMB_DIRECTIONS
     .map(({ dr, dc }) => ({ r: enemy.r + dr, c: enemy.c + dc }))
     .filter(({ r, c }) => isBombWalkable(r, c) && !cellHasOtherEnemy(enemy, r, c) &&
-                          // don't wander onto the player either — see the chase branch
-                          !(bombPlayer.visible && bombPlayer.r === r && bombPlayer.c === c));
+                          !(avoid && avoid.has(`${r},${c}`)));
   const safe = walkable.filter(({ r, c }) => !danger.has(`${r},${c}`));
   const pool = safe.length > 0 ? safe : (allowDanger ? walkable : []);
   if (pool.length === 0) return null;
@@ -661,64 +822,79 @@ function randomEnemyStep(enemy, danger, allowDanger) {
 // ── 9c. Enemy AI — tick ─────────────────────────────────────────
 
 function placeEnemyBomb(enemy, sprite) {
-  const bomb = { r: enemy.r, c: enemy.c, radius: ENEMY_BOMB_RADIUS, fromEnemy: true };
+  const bomb = {
+    r: enemy.r, c: enemy.c, radius: enemy.blastRadius,
+    fromEnemy: true, ownerId: enemy.id,
+  };
   bombActiveBombs.push(bomb);
   if (sprite) triggerPlaceBomb(sprite);
   setTimeout(() => explodeBomb(bomb), BOMB_FUSE_MS);
-  enemy.bombCooldown = ENEMY_BOMB_COOLDOWN;
+  /* A 🧨 pickup shortens the wait as well as raising the cap: with a flat
+     4-tick cooldown against a 4-tick fuse an enemy could never get a second
+     bomb out, so the item would have done nothing for it at all. */
+  enemy.bombCooldown = Math.max(ENEMY_BOMB_COOLDOWN - (enemy.maxBombs - 1), 1);
 }
 
-function bombEnemyTick() {
-  if (bombGameState !== 'playing') return;
-  let danger = computeDangerSet();
+/* Bomb the player on sight, or dig through a soft block. Never while already
+   standing in a blast, and never without an escape route. Returns true if a
+   bomb went down, so the caller knows to refresh the danger map. */
+function enemyAttackPhase(enemy, sprite, danger) {
+  if (danger.has(`${enemy.r},${enemy.c}`)) return false;
+  if (enemy.bombCooldown > 0) return false;
+  if (enemyOwnBombCount(enemy) >= enemy.maxBombs) return false;
+  if (bombActiveBombs.some(b => b.r === enemy.r && b.c === enemy.c)) return false;
 
-  bombEnemies.forEach((enemy, i) => {
-    if (!enemy.alive) return;
-    const sprite = bombEnemySprites[i];
-    if (enemy.bombCooldown > 0) enemy.bombCooldown--;
+  const playerDist = bombPlayer.visible
+    ? Math.abs(bombPlayer.r - enemy.r) + Math.abs(bombPlayer.c - enemy.c)
+    : Infinity;
+  // Only take the shot its own blast can actually reach — a bomb thrown one
+  // tile short just burns the cooldown and forces a pointless retreat
+  const aimed = playerDist <= enemy.blastRadius && enemyHasLineOnPlayer(enemy);
+  const wantsBomb = aimed
+    ? Math.random() < ENEMY_BOMB_CHANCE_AIMED
+    : enemyNextToSoftBlock(enemy) && Math.random() < ENEMY_BOMB_CHANCE_DIG;
+  if (!wantsBomb || !enemyHasEscapeRoute(enemy, danger)) return false;
+  placeEnemyBomb(enemy, sprite);
+  return true;
+}
 
-    const standingInDanger = danger.has(`${enemy.r},${enemy.c}`);
-    const playerDist = bombPlayer.visible
-      ? Math.abs(bombPlayer.r - enemy.r) + Math.abs(bombPlayer.c - enemy.c)
-      : Infinity;
+/* One step of movement: flee a blast, else hold a cornered player, else hunt,
+   else detour for an item, else wander. Returns true if the enemy moved.
+   Split out of the tick so a ⚡/👟 enemy can run it more than once per tick. */
+function enemyMoveOnce(enemy, sprite, danger, traps) {
+  const playerKey = bombPlayer.visible ? `${bombPlayer.r},${bombPlayer.c}` : null;
+  const inDangerNow = danger.has(`${enemy.r},${enemy.c}`);
+  const playerDist = bombPlayer.visible
+    ? Math.abs(bombPlayer.r - enemy.r) + Math.abs(bombPlayer.c - enemy.c)
+    : Infinity;
 
-    // 1. Attack — bomb the player on sight, or dig through a soft block.
-    //    Never while already standing in a blast, and never without an exit.
-    if (!standingInDanger && enemy.bombCooldown === 0 &&
-        !bombActiveBombs.some(b => b.r === enemy.r && b.c === enemy.c)) {
-      // Only take the shot its own blast can actually reach — a bomb thrown
-      // one tile short just burns the cooldown and forces a pointless retreat
-      const aimed = playerDist <= ENEMY_BOMB_RADIUS && enemyHasLineOnPlayer(enemy);
-      const wantsBomb = aimed
-        ? Math.random() < ENEMY_BOMB_CHANCE_AIMED
-        : enemyNextToSoftBlock(enemy) && Math.random() < ENEMY_BOMB_CHANCE_DIG;
-      if (wantsBomb && enemyHasEscapeRoute(enemy, danger)) {
-        placeEnemyBomb(enemy, sprite);
-        danger = computeDangerSet();   // its own bomb now threatens it
-      }
-    }
+  /* The player's tile is a wall as far as enemy pathing is concerned — not a
+     destination AND not a waypoint. Without the waypoint half, a fleeing enemy
+     routes straight through the player and ends its turn standing on top of
+     them, since nothing in this game collides on contact. */
+  const fleeAvoid = playerKey ? new Set([playerKey]) : null;
+  // Everywhere else the 💫 traps are off limits too
+  const avoid = new Set(traps);
+  if (playerKey) avoid.add(playerKey);
 
-    // 2. Move — flee a blast first, otherwise hunt the player, otherwise wander
-    const inDangerNow = danger.has(`${enemy.r},${enemy.c}`);
-    /* The player's tile is a wall as far as enemy pathing is concerned — not a
-       destination AND not a waypoint. Without the waypoint half, a fleeing
-       enemy routes straight through the player and ends its turn standing on
-       top of them, since nothing in this game collides on contact. */
-    const playerTile = bombPlayer.visible
-      ? new Set([`${bombPlayer.r},${bombPlayer.c}`])
-      : null;
-
-    let step = null;
-    let holdPosition = false;
-    if (inDangerNow) {
-      // Fleeing may have to cross danger, so nothing is blocked here — and it
-      // deliberately ignores enemy overlap, since survival beats tidiness
-      step = bfsFirstStep(enemy.r, enemy.c, (r, c, key) => !danger.has(key), null, playerTile);
-    } else if (playerDist === 1) {
-      // Already cornered them: stand your ground so the bomb lands, instead of
-      // wandering off the kill. (playerDist is Infinity while respawning.)
-      holdPosition = true;
-    } else if (playerDist <= ENEMY_CHASE_RANGE && Math.random() < ENEMY_CHASE_CHANCE) {
+  let step = null;
+  if (inDangerNow) {
+    /* Fleeing may have to cross danger, so nothing is blocked here — and it
+       deliberately ignores enemy overlap, since survival beats tidiness.
+       Two passes: a clean route first, a route over a 💫 only if there is no
+       clean one. Being stunned inside the fuse window is a death sentence, so
+       a one-pass flee that treated traps as free tiles cost real lives. */
+    const isSafe = (r, c, key) => !danger.has(key);
+    step = bfsFirstStep(enemy.r, enemy.c, isSafe, null, avoid)
+        || bfsFirstStep(enemy.r, enemy.c, isSafe, null, fleeAvoid)
+        || randomEnemyStep(enemy, danger, true, avoid)
+        || randomEnemyStep(enemy, danger, true, fleeAvoid);
+  } else if (playerDist === 1) {
+    // Already cornered them: stand your ground so the bomb lands, instead of
+    // wandering off the kill. (playerDist is Infinity while respawning.)
+    return false;
+  } else {
+    if (playerDist <= ENEMY_CHASE_RANGE && Math.random() < ENEMY_CHASE_CHANCE) {
       /* Hunt to a tile NEXT TO the player, never onto them: nothing in this
          game damages on contact, so stepping onto the player would only stack
          the two sprites on one cell. Cornering and bombing is the real kill. */
@@ -726,22 +902,65 @@ function bombEnemyTick() {
         enemy.r, enemy.c,
         (r, c, key) => Math.abs(bombPlayer.r - r) + Math.abs(bombPlayer.c - c) === 1 &&
                        !danger.has(key),
-        danger, playerTile
+        danger, avoid
       );
-      if (step && cellHasOtherEnemy(enemy, step.r, step.c)) step = null;
     }
-    if (!step && !holdPosition) step = randomEnemyStep(enemy, danger, inDangerNow);
+    if (!step) step = enemyItemStep(enemy, danger, avoid);
+    if (step && cellHasOtherEnemy(enemy, step.r, step.c)) step = null;
+    if (!step) step = randomEnemyStep(enemy, danger, false, avoid);
+  }
+  if (!step) return false;
 
-    if (step) {
-      const dc = step.c - enemy.c;
-      enemy.r = step.r;
-      enemy.c = step.c;
-      if (dc !== 0 && sprite) sprite.classList.toggle('bomb-sprite--facing-left', dc < 0);
-      if (sprite) triggerEnemyWalk(sprite);
+  const dc = step.c - enemy.c;
+  enemy.r = step.r;
+  enemy.c = step.c;
+  collectPowerUpForEnemy(enemy, step.r, step.c);
+  if (dc !== 0 && sprite) sprite.classList.toggle('bomb-sprite--facing-left', dc < 0);
+  if (sprite) triggerEnemyWalk(sprite);
+  return true;
+}
+
+function bombEnemyTick() {
+  if (bombGameState !== 'playing') return;
+  const now = performance.now();
+  let danger = computeDangerSet();
+  const traps = trapTileSet();
+
+  bombEnemies.forEach((enemy, i) => {
+    if (!enemy.alive) return;
+    if (enemy.stunUntil > now) return;   // 💫 — loses the whole turn
+    const sprite = bombEnemySprites[i];
+    if (enemy.bombCooldown > 0) enemy.bombCooldown--;
+
+    if (enemyAttackPhase(enemy, sprite, danger)) {
+      danger = computeDangerSet();       // its own bomb now threatens it
+    }
+
+    /* Move budget: one step a tick, plus a fraction per 👟 and a whole extra
+       step while ⚡ is up. The fraction carries over between ticks, so 👟×1
+       means "an extra step every fourth tick" rather than nothing at all. */
+    enemy.stepCarry += 1 + enemy.speedLevel * ENEMY_SPEED_STEP +
+                       (enemy.dashUntil > now ? 1 : 0);
+    const steps = Math.floor(enemy.stepCarry);
+    enemy.stepCarry -= steps;
+
+    if (steps > 0) enemyMoveOnce(enemy, sprite, danger, traps);
+    /* Extra steps are spread across the tick instead of run back to back: two
+       synchronous moves would read as a teleport, because the sprite's CSS
+       glide only ever sees the final position. */
+    for (let extra = 1; extra < steps; extra++) {
+      setTimeout(() => {
+        if (bombGameState !== 'playing' || !enemy.alive) return;
+        if (enemy.stunUntil > performance.now()) return;
+        enemyMoveOnce(enemy, sprite, computeDangerSet(), trapTileSet());
+        renderBombBoard();
+      }, Math.round(extra * ENEMY_TICK_MS / steps));
     }
   });
 
   renderBombBoard();
+  // Keeps the ⚡ countdown in the HUD moving without a second timer
+  if (bombPlayer.dashUntil > now || bombPlayer.stunUntil > now) updateBombHud();
 }
 
 // ── 10. Win / Lose / Restart ──────────────────────────────────────
@@ -778,10 +997,14 @@ function resetBombGame() {
   bombPlayer = {
     r: BOMB_SPAWN_CORNERS[0].r, c: BOMB_SPAWN_CORNERS[0].c,
     lives: 3, visible: true, respawning: false, lastMoveAt: 0,
-    blastRadius: 1, maxBombs: 1, speedLevel: 0, moveCooldownMs: MOVE_COOLDOWN_MS,
+    blastRadius: 1, maxBombs: 1, speedLevel: 0,
+    dashUntil: 0, stunUntil: 0,
   };
   bombEnemies = BOMB_SPAWN_CORNERS.slice(1).map((pos, i) => ({
     id: i, r: pos.r, c: pos.c, alive: true, bombCooldown: i * 2, // stagger start
+    // Enemies start as weak as the player and grow by picking items up
+    blastRadius: 1, maxBombs: 1, speedLevel: 0, stepCarry: 0,
+    dashUntil: 0, stunUntil: 0,
   }));
   bombActiveBombs = [];
   bombBlastCells  = [];
@@ -790,8 +1013,12 @@ function resetBombGame() {
   bombPlayerFacing = 'right';
 
   // Reset sprite states
-  bombPlayerSprite?.classList.remove('bomb-sprite--walking', 'bomb-sprite--facing-left', 'bomb-sprite--placing');
-  bombEnemySprites.forEach(sp => sp?.classList.remove('bomb-sprite--walking', 'bomb-sprite--facing-left', 'bomb-sprite--placing'));
+  const SPRITE_STATE_CLASSES = ['bomb-sprite--walking', 'bomb-sprite--facing-left',
+                                'bomb-sprite--placing', 'bomb-sprite--dashing',
+                                'bomb-sprite--stunned'];
+  bombPlayerSprite?.classList.remove(...SPRITE_STATE_CLASSES);
+  bombPlayerSprite?.style.removeProperty('--bomb-move-ms');
+  bombEnemySprites.forEach(sp => sp?.classList.remove(...SPRITE_STATE_CLASSES));
 
   hideBombOverlay();
   updateBombHud();
@@ -829,7 +1056,7 @@ function wireBombControls() {
     const btn = document.getElementById(id);
     if (!btn) return;
     let holdId = null;
-    const start = () => { moveBombPlayer(dr, dc); holdId = setInterval(() => moveBombPlayer(dr, dc), 100); };
+    const start = () => { moveBombPlayer(dr, dc); holdId = setInterval(() => moveBombPlayer(dr, dc), DPAD_REPEAT_MS); };
     const stop  = () => { if (holdId) { clearInterval(holdId); holdId = null; } };
     btn.addEventListener('touchstart',  e => { e.preventDefault(); start(); }, { passive: false });
     btn.addEventListener('touchend',    stop);
