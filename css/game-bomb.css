@@ -89,7 +89,7 @@
 .bomb-cell--bomb    { animation: bomb-pulse .5s ease-in-out infinite; }
 .bomb-cell--bomb svg { width: 70%; height: 70%; }
 .bomb-cell--powerup { font-size: 12px; animation: bomb-powerup-pulse 1s ease-in-out infinite; }
-.bomb-cell--blast   { background: radial-gradient(circle, #ffe44d 0%, #ff8c00 50%, #cc1a00 100%); animation: bomb-blast-pulse .08s ease-in-out infinite alternate; }
+.bomb-cell--blast   { background: radial-gradient(circle, #ffe44d 0%, #ff8c00 50%, #cc1a00 100%); animation: bomb-blast-pulse .35s ease-in-out infinite alternate; }
 
 @keyframes bomb-powerup-pulse { 0%,100%{opacity:1} 50%{opacity:.45} }
 @keyframes bomb-blast-pulse { from { opacity: .82; } to { opacity: 1; } }

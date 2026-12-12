@@ -49,8 +49,9 @@ const BOMB_DIRECTIONS = [
 ];
 
 // ── 1c. Bomb SVG markup ───────────────────────────────────────────
-const PLAYER_BOMB_SVG = `<svg viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><path d="M13.5,5.5 C15,3.5 16.5,2 16,0.5" stroke="#f0c000" stroke-width="1.6" stroke-linecap="round"/><circle cx="16.2" cy="0.8" r="1.8" fill="#ff7700"/><circle cx="16.2" cy="0.8" r=".8" fill="#ffcc00"/><circle cx="10" cy="12" r="6.5" fill="#1c1c1c"/><ellipse cx="8" cy="9.5" rx="2.2" ry="1.4" fill="rgba(255,255,255,0.12)"/></svg>`;
-const ENEMY_BOMB_SVG  = `<svg viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><path d="M13.5,5.5 C15,3.5 16.5,2 16,0.5" stroke="#ff5500" stroke-width="1.6" stroke-linecap="round"/><circle cx="16.2" cy="0.8" r="1.8" fill="#ff9900"/><circle cx="16.2" cy="0.8" r=".8" fill="#ffcc00"/><circle cx="10" cy="12" r="6.5" fill="#6b0000"/><ellipse cx="8" cy="9.5" rx="2.2" ry="1.4" fill="rgba(255,100,0,0.2)"/></svg>`;
+/* viewBox "0 -2 20 22" gives 2 units of headroom above y=0 so the fuse flame (cy=0.8 r=1.8) renders fully */
+const PLAYER_BOMB_SVG = `<svg viewBox="0 -2 20 22" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><path d="M13.5,5.5 C15,3.5 16.5,2 16,0.5" stroke="#f0c000" stroke-width="1.6" stroke-linecap="round"/><circle cx="16.2" cy="0.8" r="1.8" fill="#ff7700"/><circle cx="16.2" cy="0.8" r=".8" fill="#ffcc00"/><circle cx="10" cy="12" r="6.5" fill="#1c1c1c"/><ellipse cx="8" cy="9.5" rx="2.2" ry="1.4" fill="rgba(255,255,255,0.12)"/></svg>`;
+const ENEMY_BOMB_SVG  = `<svg viewBox="0 -2 20 22" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><path d="M13.5,5.5 C15,3.5 16.5,2 16,0.5" stroke="#ff5500" stroke-width="1.6" stroke-linecap="round"/><circle cx="16.2" cy="0.8" r="1.8" fill="#ff9900"/><circle cx="16.2" cy="0.8" r=".8" fill="#ffcc00"/><circle cx="10" cy="12" r="6.5" fill="#6b0000"/><ellipse cx="8" cy="9.5" rx="2.2" ry="1.4" fill="rgba(255,100,0,0.2)"/></svg>`;
 
 // ── 1b. Map Configs ────────────────────────────────────────────
 
@@ -202,7 +203,8 @@ function getEnemySpriteSVG(id) {
      <line x1="10" y1="14" x2="10" y2="16" stroke="#fff" stroke-width=".7"/>`,
   ];
 
-  return `<svg viewBox="0 0 20 24" xmlns="http://www.w3.org/2000/svg" preserveAspectRatio="xMidYMid meet">
+  /* viewBox "0 -3 20 27" gives 3 units above y=0 so purple enemy's antenna balls (cy=-0.5 r=1.3) render fully */
+  return `<svg viewBox="0 -3 20 27" xmlns="http://www.w3.org/2000/svg" preserveAspectRatio="xMidYMid meet">
     <g class="bomb-body">
       <ellipse cx="10" cy="10.5" rx="8" ry="9" fill="${c}"/>
       ${topFeatures[id % 3]}
