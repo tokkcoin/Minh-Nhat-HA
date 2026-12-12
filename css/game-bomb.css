@@ -229,9 +229,11 @@
 
 /* ── 4e. Timed Item States (⚡ dash · 💫 stun) ── */
 /* These replaced the pickup toasts, so the sprite itself has to show the state.
-   The dash animates filter and the stun animates transform — never both at once,
-   since a stunned actor can't act, which keeps either clear of the scaleX flip
-   on the inner svg and of .bomb-sprite--placing's transform on the wrapper. */
+   The dash animates filter and the stun animates transform, and the two are
+   mutually exclusive in JS, so neither fights the other or the scaleX flip on
+   the inner svg. The stun IS declared after .bomb-sprite--placing on purpose:
+   at equal specificity it wins, so stepping onto a 💫 within 300ms of placing a
+   bomb drops the squash flourish rather than cancelling the stun wobble. */
 .bomb-sprite--dashing svg {
   animation: sprite-dash-glow .32s ease-in-out infinite alternate;
 }

@@ -120,6 +120,10 @@ let bombGameState   = 'playing';
 let bombEnemyIntervalId = null;
 let bombCellEls     = [];
 let currentMapIdx   = -1;
+/* Bumped by every resetBombGame(). Timers that capture a specific enemy object
+   check it before firing, so a step queued in the last half-second of a match
+   can't move a dead enemy around — or eat an item — on the next board. */
+let bombGeneration  = 0;
 
 // Sprite layer state
 let bombSpriteLayer   = null;
@@ -661,9 +665,13 @@ function addBombTilesTo(set, br, bc, radius, doomed) {
    only the doomed blocks as see-through keeps "hide behind a block" working
    while closing the case that was killing enemies with no warning at all
    (measured: 5 of 13 enemy deaths before this check existed). */
-function doomedSoftBlocks() {
+function doomedSoftBlocks(exceptBomb) {
   const doomed = new Set();
   bombActiveBombs.forEach(b => {
+    /* A bomb's OWN blast still stops at the block it clears — only another
+       bomb's doing so opens the way through. Counting the bomb itself would
+       flag the cells behind the block as dangerous from that same bomb. */
+    if (b === exceptBomb) return;
     BOMB_DIRECTIONS.forEach(({ dr, dc }) => {
       for (let step = 1; step <= b.radius; step++) {
         const nr = b.r + dr * step, nc = b.c + dc * step;
@@ -678,9 +686,8 @@ function doomedSoftBlocks() {
 
 function computeDangerSet() {
   const set = new Set();
-  const doomed = doomedSoftBlocks();
   bombBlastCells.forEach(({ r, c }) => set.add(`${r},${c}`));
-  bombActiveBombs.forEach(b => addBombTilesTo(set, b.r, b.c, b.radius, doomed));
+  bombActiveBombs.forEach(b => addBombTilesTo(set, b.r, b.c, b.radius, doomedSoftBlocks(b)));
   return set;
 }
 
@@ -724,7 +731,7 @@ function bfsFirstStep(sr, sc, isGoal, blockedSet, avoidSet) {
    N+1 steps to leave, so the depth has to track the enemy's own (pickup-grown)
    radius — a fixed 2 was only ever right while every enemy bomb was radius 1.
    ENEMY_MAX_BLAST_RADIUS keeps the needed depth inside the 4-tick fuse. */
-function enemyHasEscapeRoute(enemy, danger) {
+function enemyHasEscapeRoute(enemy, danger, traps) {
   const hypothetical = new Set(danger);
   addBombTilesTo(hypothetical, enemy.r, enemy.c, enemy.blastRadius);
   const seen = new Set([`${enemy.r},${enemy.c}`]);
@@ -736,6 +743,9 @@ function enemyHasEscapeRoute(enemy, danger) {
         const nr = cur.r + dr, nc = cur.c + dc;
         const key = `${nr},${nc}`;
         if (seen.has(key) || !isBombWalkable(nr, nc)) continue;
+        /* A 💫 on the way out is not an escape: STUN_DURATION_MS is the whole
+           fuse, so the enemy would still be standing there when it goes off. */
+        if (traps && traps.has(key)) continue;
         seen.add(key);
         if (!hypothetical.has(key)) return true;
         next.push({ r: nr, c: nc });
@@ -838,7 +848,7 @@ function placeEnemyBomb(enemy, sprite) {
 /* Bomb the player on sight, or dig through a soft block. Never while already
    standing in a blast, and never without an escape route. Returns true if a
    bomb went down, so the caller knows to refresh the danger map. */
-function enemyAttackPhase(enemy, sprite, danger) {
+function enemyAttackPhase(enemy, sprite, danger, traps) {
   if (danger.has(`${enemy.r},${enemy.c}`)) return false;
   if (enemy.bombCooldown > 0) return false;
   if (enemyOwnBombCount(enemy) >= enemy.maxBombs) return false;
@@ -853,7 +863,7 @@ function enemyAttackPhase(enemy, sprite, danger) {
   const wantsBomb = aimed
     ? Math.random() < ENEMY_BOMB_CHANCE_AIMED
     : enemyNextToSoftBlock(enemy) && Math.random() < ENEMY_BOMB_CHANCE_DIG;
-  if (!wantsBomb || !enemyHasEscapeRoute(enemy, danger)) return false;
+  if (!wantsBomb || !enemyHasEscapeRoute(enemy, danger, traps)) return false;
   placeEnemyBomb(enemy, sprite);
   return true;
 }
@@ -908,6 +918,10 @@ function enemyMoveOnce(enemy, sprite, danger, traps) {
     if (!step) step = enemyItemStep(enemy, danger, avoid);
     if (step && cellHasOtherEnemy(enemy, step.r, step.c)) step = null;
     if (!step) step = randomEnemyStep(enemy, danger, false, avoid);
+    /* Last resort, traps allowed: a 💫 never despawns on its own, so one
+       dropped in a corridor would wall an enemy in for the rest of the match.
+       Taking the stun and moving on beats standing still forever. */
+    if (!step) step = randomEnemyStep(enemy, danger, false, fleeAvoid);
   }
   if (!step) return false;
 
@@ -932,7 +946,7 @@ function bombEnemyTick() {
     const sprite = bombEnemySprites[i];
     if (enemy.bombCooldown > 0) enemy.bombCooldown--;
 
-    if (enemyAttackPhase(enemy, sprite, danger)) {
+    if (enemyAttackPhase(enemy, sprite, danger, traps)) {
       danger = computeDangerSet();       // its own bomb now threatens it
     }
 
@@ -948,9 +962,11 @@ function bombEnemyTick() {
     /* Extra steps are spread across the tick instead of run back to back: two
        synchronous moves would read as a teleport, because the sprite's CSS
        glide only ever sees the final position. */
+    const generation = bombGeneration;
     for (let extra = 1; extra < steps; extra++) {
       setTimeout(() => {
         if (bombGameState !== 'playing' || !enemy.alive) return;
+        if (generation !== bombGeneration) return;   // board was reset meanwhile
         if (enemy.stunUntil > performance.now()) return;
         enemyMoveOnce(enemy, sprite, computeDangerSet(), trapTileSet());
         renderBombBoard();
@@ -988,6 +1004,7 @@ function showBombOverlay(icon, title, text) {
 function hideBombOverlay() { if (bombOverlayEl) bombOverlayEl.hidden = true; }
 
 function resetBombGame() {
+  bombGeneration++;
   currentMapIdx = (currentMapIdx + 1) % MAP_CONFIGS.length;
   const mapConfig = MAP_CONFIGS[currentMapIdx];
 
