@@ -1,5 +1,5 @@
 /* ============================================================
-   Life Balance — game-bomb.css  v4
+   Life Balance — game-bomb.css  v5
    "Đại Chiến Bom" — bomb-placing maze arcade mini-game.
    Full-screen board · 2× D-pad · Sprite-layer characters
    CSS limb animations via transform-box: view-box
@@ -63,24 +63,36 @@
 
 /* Terrain */
 .bomb-cell--floor { background: var(--bg-page); }
-.bomb-cell--wall  { background: var(--text-muted); }
-.bomb-cell--soft  { background: var(--earth); }
+.bomb-cell--floor[data-alt="1"] { background: #0e0e0e; }
+.bomb-cell--wall {
+  background: #484848;
+  box-shadow: inset 2px 2px 0 rgba(255,255,255,.18), inset -2px -2px 0 rgba(0,0,0,.55);
+}
+.bomb-cell--soft {
+  background-color: var(--earth);
+  background-image:
+    linear-gradient(to bottom right, rgba(0,0,0,.18) 0, rgba(0,0,0,.18) calc(50% - .5px), transparent calc(50% - .5px), transparent calc(50% + .5px), rgba(0,0,0,.18) calc(50% + .5px)),
+    linear-gradient(to bottom left,  rgba(0,0,0,.18) 0, rgba(0,0,0,.18) calc(50% - .5px), transparent calc(50% - .5px), transparent calc(50% + .5px), rgba(0,0,0,.18) calc(50% + .5px));
+  box-shadow: inset 2px 2px 0 rgba(255,255,255,.22), inset -2px -2px 0 rgba(0,0,0,.45);
+}
 
-/* 5 Map themes */
-.bomb-board--map-0 .bomb-cell--soft { background: var(--earth); }
-.bomb-board--map-1 .bomb-cell--soft { background: var(--wood);  }
-.bomb-board--map-1 .bomb-cell--wall { background: #2e4a2e; }
-.bomb-board--map-2 .bomb-cell--soft { background: var(--metal); }
-.bomb-board--map-3 .bomb-cell--soft { background: var(--fire);  }
-.bomb-board--map-4 .bomb-cell--soft { background: var(--water); }
-.bomb-board--map-4 .bomb-cell--wall { background: #0a1f3c; }
+/* 5 Map themes — use background-color so the X-line background-image is preserved */
+.bomb-board--map-0 .bomb-cell--soft { background-color: var(--earth); }
+.bomb-board--map-1 .bomb-cell--soft { background-color: var(--wood);  }
+.bomb-board--map-1 .bomb-cell--wall { background: #2e4a2e; box-shadow: inset 2px 2px 0 rgba(255,255,255,.12), inset -2px -2px 0 rgba(0,0,0,.55); }
+.bomb-board--map-2 .bomb-cell--soft { background-color: var(--metal); }
+.bomb-board--map-3 .bomb-cell--soft { background-color: var(--fire);  }
+.bomb-board--map-4 .bomb-cell--soft { background-color: var(--water); }
+.bomb-board--map-4 .bomb-cell--wall { background: #0a1f3c; box-shadow: inset 2px 2px 0 rgba(255,255,255,.1), inset -2px -2px 0 rgba(0,0,0,.6); }
 
 /* Items */
-.bomb-cell--bomb    { font-size: 12px; animation: bomb-pulse .5s ease-in-out infinite; }
+.bomb-cell--bomb    { animation: bomb-pulse .5s ease-in-out infinite; }
+.bomb-cell--bomb svg { width: 70%; height: 70%; }
 .bomb-cell--powerup { font-size: 12px; animation: bomb-powerup-pulse 1s ease-in-out infinite; }
-.bomb-cell--blast   { background: var(--danger); font-size: 12px; }
+.bomb-cell--blast   { background: radial-gradient(circle, #ffe44d 0%, #ff8c00 50%, #cc1a00 100%); animation: bomb-blast-pulse .08s ease-in-out infinite alternate; }
 
 @keyframes bomb-powerup-pulse { 0%,100%{opacity:1} 50%{opacity:.45} }
+@keyframes bomb-blast-pulse { from { opacity: .82; } to { opacity: 1; } }
 @keyframes bomb-pulse {
   0%,100% { box-shadow: inset 0 0 0 1px var(--danger); }
   50%     { box-shadow: inset 0 0 7px 2px var(--danger); }

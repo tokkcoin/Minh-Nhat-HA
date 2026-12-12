@@ -1,5 +1,5 @@
 /* ============================================================
-   Life Balance — game-bomb.js  v5
+   Life Balance — game-bomb.js  v6
    "Đại Chiến Bom" — bomb-placing maze arcade game.
    - Persistent sprite layer (CSS transition movement)
    - SVG limb animations (arm/leg swing via transform-box)
@@ -47,6 +47,10 @@ const BOMB_DIRECTIONS = [
   { dr: -1, dc: 0 }, { dr: 1, dc: 0 },
   { dr: 0, dc: -1 }, { dr: 0, dc: 1 },
 ];
+
+// ── 1c. Bomb SVG markup ───────────────────────────────────────────
+const PLAYER_BOMB_SVG = `<svg viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><path d="M13.5,5.5 C15,3.5 16.5,2 16,0.5" stroke="#f0c000" stroke-width="1.6" stroke-linecap="round"/><circle cx="16.2" cy="0.8" r="1.8" fill="#ff7700"/><circle cx="16.2" cy="0.8" r=".8" fill="#ffcc00"/><circle cx="10" cy="12" r="6.5" fill="#1c1c1c"/><ellipse cx="8" cy="9.5" rx="2.2" ry="1.4" fill="rgba(255,255,255,0.12)"/></svg>`;
+const ENEMY_BOMB_SVG  = `<svg viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><path d="M13.5,5.5 C15,3.5 16.5,2 16,0.5" stroke="#ff5500" stroke-width="1.6" stroke-linecap="round"/><circle cx="16.2" cy="0.8" r="1.8" fill="#ff9900"/><circle cx="16.2" cy="0.8" r=".8" fill="#ffcc00"/><circle cx="10" cy="12" r="6.5" fill="#6b0000"/><ellipse cx="8" cy="9.5" rx="2.2" ry="1.4" fill="rgba(255,100,0,0.2)"/></svg>`;
 
 // ── 1b. Map Configs ────────────────────────────────────────────
 
@@ -151,35 +155,64 @@ function isBombWalkable(r, c) {
 
 function getPlayerSpriteSVG() {
   return `<svg viewBox="0 0 20 24" xmlns="http://www.w3.org/2000/svg" preserveAspectRatio="xMidYMid meet">
-    <ellipse cx="10" cy="3.8" rx="4.2" ry="2.6" fill="#2c3e50"/>
-    <circle cx="10" cy="6" r="4.2" fill="#FFD6A5"/>
-    <circle cx="8.5" cy="5.4" r=".95" fill="#2c3e50"/>
-    <circle cx="11.5" cy="5.4" r=".95" fill="#2c3e50"/>
-    <circle cx="8.85" cy="5.1" r=".38" fill="#fff"/>
-    <circle cx="11.85" cy="5.1" r=".38" fill="#fff"/>
-    <circle cx="6.8" cy="7.1" r=".9" fill="#f1948a" opacity=".6"/>
-    <circle cx="13.2" cy="7.1" r=".9" fill="#f1948a" opacity=".6"/>
-    <path d="M8.5,7.8 Q10,9.5 11.5,7.8" stroke="#c0392b" stroke-width=".8" fill="none" stroke-linecap="round"/>
-    <rect x="6.5" y="10.5" width="7" height="5.5" rx="2.2" fill="#3498db"/>
-    <g class="bomb-arm-l"><line x1="7" y1="11" x2="4" y2="15.5" stroke="#FFD6A5" stroke-width="2.4" stroke-linecap="round"/></g>
-    <g class="bomb-arm-r"><line x1="13" y1="11" x2="16" y2="15.5" stroke="#FFD6A5" stroke-width="2.4" stroke-linecap="round"/></g>
-    <g class="bomb-leg-l"><line x1="8.5" y1="16" x2="8.5" y2="23" stroke="#2c3e50" stroke-width="2.5" stroke-linecap="round"/></g>
-    <g class="bomb-leg-r"><line x1="11.5" y1="16" x2="11.5" y2="23" stroke="#2c3e50" stroke-width="2.5" stroke-linecap="round"/></g>
+    <ellipse cx="10" cy="3.5" rx="4.5" ry="3" fill="#2471a3"/>
+    <rect x="4" y="5.5" width="12" height="1.8" rx=".9" fill="#1a5276"/>
+    <ellipse cx="10" cy="2.8" rx="3" ry="1.6" fill="#5dade2" opacity=".35"/>
+    <circle cx="10" cy="7" r="4.2" fill="#FDEBD0"/>
+    <circle cx="8.5" cy="6.4" r=".95" fill="#1a1a1a"/>
+    <circle cx="11.5" cy="6.4" r=".95" fill="#1a1a1a"/>
+    <circle cx="8.85" cy="6.1" r=".38" fill="#fff"/>
+    <circle cx="11.85" cy="6.1" r=".38" fill="#fff"/>
+    <circle cx="6.8" cy="8.1" r=".9" fill="#f1948a" opacity=".65"/>
+    <circle cx="13.2" cy="8.1" r=".9" fill="#f1948a" opacity=".65"/>
+    <path d="M8.5,8.8 Q10,10.3 11.5,8.8" stroke="#c0392b" stroke-width=".8" fill="none" stroke-linecap="round"/>
+    <rect x="6.5" y="10.5" width="7" height="5.5" rx="2.2" fill="#f4f6f7"/>
+    <rect x="6" y="13.8" width="8" height="1.3" rx=".6" fill="#2471a3"/>
+    <g class="bomb-arm-l"><line x1="7" y1="11" x2="4" y2="15.5" stroke="#FDEBD0" stroke-width="2.4" stroke-linecap="round"/></g>
+    <g class="bomb-arm-r"><line x1="13" y1="11" x2="16" y2="15.5" stroke="#FDEBD0" stroke-width="2.4" stroke-linecap="round"/></g>
+    <g class="bomb-leg-l"><line x1="8.5" y1="16" x2="8.5" y2="23" stroke="#2471a3" stroke-width="2.5" stroke-linecap="round"/></g>
+    <g class="bomb-leg-r"><line x1="11.5" y1="16" x2="11.5" y2="23" stroke="#2471a3" stroke-width="2.5" stroke-linecap="round"/></g>
   </svg>`;
 }
 
 function getEnemySpriteSVG(id) {
-  const c = ['#e74c3c', '#9b59b6', '#16a085'][id % 3];
+  const colors     = ['#e74c3c', '#a855f7', '#1abc9c'];
+  const darkColors = ['#922b21', '#7c3aed', '#0e9f7e'];
+  const c  = colors[id % 3];
+  const cd = darkColors[id % 3];
+
+  const topFeatures = [
+    // id=0 red: angular horns + angry brows
+    `<polygon points="7,3 5.5,0 8.5,3" fill="${cd}"/><polygon points="13,3 11.5,0 14.5,3" fill="${cd}"/>
+     <line x1="6" y1="8" x2="8.5" y2="7" stroke="${cd}" stroke-width=".9"/><line x1="11.5" y1="7" x2="14" y2="8" stroke="${cd}" stroke-width=".9"/>`,
+    // id=1 purple: antennae with ball tips + raised brows
+    `<line x1="8.5" y1="1.5" x2="7" y2="-0.5" stroke="${cd}" stroke-width="1.3" stroke-linecap="round"/>
+     <circle cx="7" cy="-0.5" r="1.3" fill="${cd}"/>
+     <line x1="11.5" y1="1.5" x2="13" y2="-0.5" stroke="${cd}" stroke-width="1.3" stroke-linecap="round"/>
+     <circle cx="13" cy="-0.5" r="1.3" fill="${cd}"/>`,
+    // id=2 teal: rounded bumps + spots
+    `<circle cx="6.5" cy="3.5" r="1.4" fill="${cd}" opacity=".7"/>
+     <circle cx="13.5" cy="4" r="1.1" fill="${cd}" opacity=".65"/>
+     <circle cx="10" cy="2.5" r="1.2" fill="${cd}" opacity=".6"/>`,
+  ];
+  const mouths = [
+    `<path d="M7.5,14.5 Q10,13 12.5,14.5" stroke="#fff" stroke-width=".9" fill="none" stroke-linecap="round"/>`,
+    `<path d="M7,14.5 Q10,17 13,14.5" stroke="#fff" stroke-width=".9" fill="none" stroke-linecap="round"/>`,
+    `<path d="M7.5,14 Q10,16.5 12.5,14" stroke="#fff" stroke-width=".9" fill="none" stroke-linecap="round"/>
+     <line x1="10" y1="14" x2="10" y2="16" stroke="#fff" stroke-width=".7"/>`,
+  ];
+
   return `<svg viewBox="0 0 20 24" xmlns="http://www.w3.org/2000/svg" preserveAspectRatio="xMidYMid meet">
     <g class="bomb-body">
       <ellipse cx="10" cy="10.5" rx="8" ry="9" fill="${c}"/>
+      ${topFeatures[id % 3]}
       <circle cx="7"  cy="9.5" r="2.3" fill="#fff"/>
       <circle cx="13" cy="9.5" r="2.3" fill="#fff"/>
-      <circle cx="7.6"  cy="10" r="1.1" fill="#1a1a2e"/>
-      <circle cx="13.6" cy="10" r="1.1" fill="#1a1a2e"/>
-      <circle cx="8"  cy="9.5" r=".42" fill="#fff"/>
-      <circle cx="14" cy="9.5" r=".42" fill="#fff"/>
-      <path d="M7.5,14 Q10,16 12.5,14" stroke="#fff" stroke-width=".9" fill="none" stroke-linecap="round"/>
+      <circle cx="7.6"  cy="10" r="1.2" fill="#1a1a2e"/>
+      <circle cx="13.6" cy="10" r="1.2" fill="#1a1a2e"/>
+      <circle cx="8"  cy="9.5" r=".45" fill="#fff"/>
+      <circle cx="14" cy="9.5" r=".45" fill="#fff"/>
+      ${mouths[id % 3]}
     </g>
     <g class="bomb-leg-l"><line x1="7"  y1="18.5" x2="7"  y2="23.5" stroke="${c}" stroke-width="2.6" stroke-linecap="round"/></g>
     <g class="bomb-leg-r"><line x1="13" y1="18.5" x2="13" y2="23.5" stroke="${c}" stroke-width="2.6" stroke-linecap="round"/></g>
@@ -262,6 +295,7 @@ function buildBombBoardCells() {
     for (let c = 0; c < BOMB_COLS; c++) {
       const cell = document.createElement('div');
       cell.className = 'bomb-cell';
+      if ((r + c) % 2 === 1) cell.dataset.alt = '1';
       fragment.appendChild(cell);
       row.push(cell);
     }
@@ -284,16 +318,16 @@ function renderBombBoard() {
       const bomb = bombActiveBombs.find(b => b.r === r && b.c === c);
       if (bomb) {
         cls  += ' bomb-cell--bomb';
-        glyph = bomb.fromEnemy ? '🧨' : '💣';
+        glyph = bomb.fromEnemy ? ENEMY_BOMB_SVG : PLAYER_BOMB_SVG;
       }
 
       if (bombBlastCells.some(b => b.r === r && b.c === c)) {
         cls  += ' bomb-cell--blast';
-        glyph = '🔥';
+        glyph = '';
       }
 
-      cell.className   = cls;
-      cell.textContent = glyph;
+      cell.className = cls;
+      cell.innerHTML = glyph;
     }
   }
   updateSpritePositions();
