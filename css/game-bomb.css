@@ -1,5 +1,5 @@
 /* ============================================================
-   Life Balance — game-bomb.css  v5
+   Life Balance — game-bomb.css  v6
    "Đại Chiến Bom" — bomb-placing maze arcade mini-game.
    Full-screen board · 2× D-pad · Sprite-layer characters
    CSS limb animations via transform-box: view-box
@@ -121,8 +121,11 @@
 }
 
 .bomb-sprite svg {
-  width: 88%;
-  height: 88%;
+  /* 96% — the redrawn sprites carry more detail (eyes, boots, fangs), which
+     needs the extra pixels to read at phone size. overflow stays visible so
+     horns/antennae drawn above the viewBox aren't clipped. */
+  width: 96%;
+  height: 96%;
   display: block;
   overflow: visible;
 }

@@ -10,6 +10,14 @@ This log can only contain messages that were actually sent to me (Claude) in a c
 
 ---
 
+## 5. 2026-12-12
+
+> nhân vật không thông minh, ngoại hình vẫn còn  xấu quá
+
+## 4. 2026-12-12
+
+> hay giúp game có giao diện giống hơn với game bomb bản gốc nhưng không vi phạm bản quyền
+
 ## 3. 2026-07-05
 
 > hay thêm tính năng auto hidden với ở vi trí đọc thông tin theo ảnh , để khi user muốn đọc chi cần click vào đọc thêm chi tiết.

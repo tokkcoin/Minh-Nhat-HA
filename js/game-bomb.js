@@ -1,10 +1,11 @@
 /* ============================================================
-   Life Balance — game-bomb.js  v6
+   Life Balance — game-bomb.js  v7
    "Đại Chiến Bom" — bomb-placing maze arcade game.
    - Persistent sprite layer (CSS transition movement)
    - SVG limb animations (arm/leg swing via transform-box)
-   - Facing direction (scaleX flip)
-   - Enemies place bombs (cooldown system)
+   - Facing direction (scaleX flip), player + enemies
+   - Redrawn chibi sprites: 3 distinct enemy silhouettes
+   - Enemy AI: BFS chase, blast-danger map, escape-checked bombing
    ============================================================ */
 
 'use strict';
@@ -26,9 +27,20 @@ const POWERUP_MAX_SPEED_LEVEL = 3;
 const SPEED_STEP_MS          = 25;
 const MIN_MOVE_COOLDOWN_MS   = 60;
 
-const ENEMY_BOMB_CHANCE   = 0.20;   // per tick after cooldown expires
-const ENEMY_BOMB_COOLDOWN = 5;      // ticks before enemy can try again
+const ENEMY_BOMB_COOLDOWN = 4;      // ticks before enemy can try again
 const ENEMY_BOMB_RADIUS   = 1;
+
+// Enemy AI tuning
+const ENEMY_SIGHT_RANGE    = 7;    // clear line-of-sight distance used for aiming
+const ENEMY_CHASE_RANGE    = 8;    // Manhattan distance within which an enemy hunts
+const ENEMY_CHASE_CHANCE   = 0.8;  // chance per tick to path toward the player
+const ENEMY_BOMB_CHANCE_AIMED = 0.8;  // player lined up and in bomb range
+const ENEMY_BOMB_CHANCE_DIG   = 0.22; // next to a soft block, nothing better to do
+/* Steps an enemy must be able to flee before it will bomb. A radius-1 blast
+   always takes 2 steps to clear, so 2 is the tightest useful value — it leaves
+   half the 4-tick fuse as slack, which is what stops enemies from being caught
+   by their own bomb when the maze changes mid-fuse. */
+const ENEMY_ESCAPE_DEPTH   = 2;
 
 const POWERUP_INFO = {
   radius: { glyph: '💥', label: 'Tầm nổ' },
@@ -155,69 +167,124 @@ function isBombWalkable(r, c) {
 // Joints defined at the natural pivot point of each limb.
 
 function getPlayerSpriteSVG() {
+  /* Chibi bomber: big helmeted head (reads at ~22px), white suit, booted legs.
+     Draw order is back-to-front: shadow → legs → arms → torso → head, so the
+     head overlaps the shoulders the way a chibi silhouette should.
+     Limb pivots must stay at the CSS transform-origin values in game-bomb.css §4a:
+     arm-l 7,11 · arm-r 13,11 · leg-l 8.5,16 · leg-r 11.5,16 */
   return `<svg viewBox="0 0 20 24" xmlns="http://www.w3.org/2000/svg" preserveAspectRatio="xMidYMid meet">
-    <ellipse cx="10" cy="3.5" rx="4.5" ry="3" fill="#2471a3"/>
-    <rect x="4" y="5.5" width="12" height="1.8" rx=".9" fill="#1a5276"/>
-    <ellipse cx="10" cy="2.8" rx="3" ry="1.6" fill="#5dade2" opacity=".35"/>
-    <circle cx="10" cy="7" r="4.2" fill="#FDEBD0"/>
-    <circle cx="8.5" cy="6.4" r=".95" fill="#1a1a1a"/>
-    <circle cx="11.5" cy="6.4" r=".95" fill="#1a1a1a"/>
-    <circle cx="8.85" cy="6.1" r=".38" fill="#fff"/>
-    <circle cx="11.85" cy="6.1" r=".38" fill="#fff"/>
-    <circle cx="6.8" cy="8.1" r=".9" fill="#f1948a" opacity=".65"/>
-    <circle cx="13.2" cy="8.1" r=".9" fill="#f1948a" opacity=".65"/>
-    <path d="M8.5,8.8 Q10,10.3 11.5,8.8" stroke="#c0392b" stroke-width=".8" fill="none" stroke-linecap="round"/>
-    <rect x="6.5" y="10.5" width="7" height="5.5" rx="2.2" fill="#f4f6f7"/>
-    <rect x="6" y="13.8" width="8" height="1.3" rx=".6" fill="#2471a3"/>
-    <g class="bomb-arm-l"><line x1="7" y1="11" x2="4" y2="15.5" stroke="#FDEBD0" stroke-width="2.4" stroke-linecap="round"/></g>
-    <g class="bomb-arm-r"><line x1="13" y1="11" x2="16" y2="15.5" stroke="#FDEBD0" stroke-width="2.4" stroke-linecap="round"/></g>
-    <g class="bomb-leg-l"><line x1="8.5" y1="16" x2="8.5" y2="23" stroke="#2471a3" stroke-width="2.5" stroke-linecap="round"/></g>
-    <g class="bomb-leg-r"><line x1="11.5" y1="16" x2="11.5" y2="23" stroke="#2471a3" stroke-width="2.5" stroke-linecap="round"/></g>
+    <ellipse cx="10" cy="23.1" rx="5" ry="1.1" fill="#000" opacity=".3"/>
+    <g class="bomb-leg-l">
+      <line x1="8.5" y1="16" x2="8.3" y2="20.9" stroke="#1f618d" stroke-width="3.2" stroke-linecap="round"/>
+      <ellipse cx="7.9" cy="22" rx="2.1" ry="1.5" fill="#17202a"/>
+    </g>
+    <g class="bomb-leg-r">
+      <line x1="11.5" y1="16" x2="11.7" y2="20.9" stroke="#1f618d" stroke-width="3.2" stroke-linecap="round"/>
+      <ellipse cx="12.1" cy="22" rx="2.1" ry="1.5" fill="#17202a"/>
+    </g>
+    <g class="bomb-arm-l">
+      <line x1="7" y1="11" x2="4.6" y2="14.8" stroke="#2471a3" stroke-width="2.2" stroke-linecap="round"/>
+      <circle cx="4.3" cy="15.4" r="1.35" fill="#fdebd0"/>
+    </g>
+    <g class="bomb-arm-r">
+      <line x1="13" y1="11" x2="15.4" y2="14.8" stroke="#2471a3" stroke-width="2.2" stroke-linecap="round"/>
+      <circle cx="15.7" cy="15.4" r="1.35" fill="#fdebd0"/>
+    </g>
+    <rect x="5.6" y="10.4" width="8.8" height="6.6" rx="2.8" fill="#f4f6f7"/>
+    <rect x="5.2" y="14.6" width="9.6" height="2" rx="1" fill="#2471a3"/>
+    <circle cx="10" cy="15.6" r=".85" fill="#f7dc6f"/>
+    <circle cx="10" cy="7.1" r="5.2" fill="#fdebd0"/>
+    <path d="M4.9,7 A5.1,5.1 0 0 1 15.1,7 Z" fill="#2471a3"/>
+    <ellipse cx="7.7" cy="4.2" rx="1.7" ry=".95" transform="rotate(-24 7.7 4.2)" fill="#85c1e9" opacity=".5"/>
+    <rect x="3.5" y="6.1" width="13" height="2" rx="1" fill="#1a5276"/>
+    <ellipse cx="7.9" cy="9.1" rx="1.35" ry="1.7" fill="#17202a"/>
+    <ellipse cx="12.1" cy="9.1" rx="1.35" ry="1.7" fill="#17202a"/>
+    <circle cx="8.35" cy="8.5" r=".55" fill="#fff"/>
+    <circle cx="12.55" cy="8.5" r=".55" fill="#fff"/>
+    <ellipse cx="6.7" cy="9.9" rx="1" ry=".75" fill="#f1948a" opacity=".6"/>
+    <ellipse cx="13.3" cy="9.9" rx="1" ry=".75" fill="#f1948a" opacity=".6"/>
+    <path d="M9.1,11.2 Q10,12.1 10.9,11.2" stroke="#a93226" stroke-width=".7" fill="none" stroke-linecap="round"/>
   </svg>`;
 }
 
+/* Three enemies with deliberately different silhouettes so they stay
+   distinguishable at ~22px: horned demon · antenna ghost · one-eyed slime.
+   Each skin keeps the same pivots as game-bomb.css §4a:
+   body 10,19 · leg-l 7,18.5 · leg-r 13,18.5 */
+const ENEMY_SKINS = [
+  {
+    // 0 — red demon: horns, heavy brows, fangs
+    body: '#e74c3c', dark: '#922b21', ink: '#4a1008',
+    shape: `<ellipse cx="10" cy="11" rx="8" ry="8.3" fill="#e74c3c"/>
+      <path d="M2.2,12.4 A8,8.3 0 0 0 17.8,12.4 Z" fill="#c0392b" opacity=".45"/>`,
+    crown: `<path d="M5.5,3.6 C4.1,1 4.4,-1.3 5.9,-2 C6.1,0.3 7.2,2.1 8.4,3 Z" fill="#922b21"/>
+      <path d="M14.5,3.6 C15.9,1 15.6,-1.3 14.1,-2 C13.9,0.3 12.8,2.1 11.6,3 Z" fill="#922b21"/>`,
+    face: `<path d="M4.5,7.4 L8.2,8.9" stroke="#7b241c" stroke-width="1.5" stroke-linecap="round"/>
+      <path d="M15.5,7.4 L11.8,8.9" stroke="#7b241c" stroke-width="1.5" stroke-linecap="round"/>
+      <ellipse cx="6.9" cy="11.4" rx="2.6" ry="2.9" fill="#fff"/>
+      <ellipse cx="13.1" cy="11.4" rx="2.6" ry="2.9" fill="#fff"/>
+      <circle cx="7.4" cy="11.8" r="1.45" fill="#17202a"/>
+      <circle cx="13.6" cy="11.8" r="1.45" fill="#17202a"/>
+      <circle cx="7.9" cy="11.2" r=".55" fill="#fff"/>
+      <circle cx="14.1" cy="11.2" r=".55" fill="#fff"/>
+      <path d="M6.9,15.4 L13.1,15.4 Q13.1,18.5 10,18.5 Q6.9,18.5 6.9,15.4 Z" fill="#4a1008"/>
+      <polygon points="8,15.8 9.2,15.8 8.6,17.6" fill="#fff"/>
+      <polygon points="10.8,15.8 12,15.8 11.4,17.6" fill="#fff"/>`,
+  },
+  {
+    // 1 — purple ghost: glowing antennae, huge almond eyes, smirk
+    body: '#a855f7', dark: '#7c3aed', ink: '#2d1b4e',
+    shape: `<ellipse cx="10" cy="10.6" rx="7.5" ry="8.9" fill="#a855f7"/>
+      <ellipse cx="10" cy="14.4" rx="7.1" ry="4.8" fill="#7c3aed" opacity=".4"/>`,
+    crown: `<line x1="8" y1="2.6" x2="6.3" y2="-0.6" stroke="#7c3aed" stroke-width="1.3" stroke-linecap="round"/>
+      <circle cx="6.2" cy="-1.1" r="1.6" fill="#d9b3ff"/>
+      <circle cx="5.7" cy="-1.6" r=".55" fill="#fff"/>
+      <line x1="12" y1="2.6" x2="13.7" y2="-0.6" stroke="#7c3aed" stroke-width="1.3" stroke-linecap="round"/>
+      <circle cx="13.8" cy="-1.1" r="1.6" fill="#d9b3ff"/>
+      <circle cx="13.3" cy="-1.6" r=".55" fill="#fff"/>`,
+    face: `<ellipse cx="6.8" cy="10.6" rx="2.9" ry="3.4" fill="#fff"/>
+      <ellipse cx="13.2" cy="10.6" rx="2.9" ry="3.4" fill="#fff"/>
+      <ellipse cx="7.2" cy="11.1" rx="1.5" ry="1.85" fill="#2d1b4e"/>
+      <ellipse cx="13.6" cy="11.1" rx="1.5" ry="1.85" fill="#2d1b4e"/>
+      <circle cx="6.6" cy="10" r=".62" fill="#fff"/>
+      <circle cx="13" cy="10" r=".62" fill="#fff"/>
+      <path d="M7.3,16.2 Q8.6,15.1 10,16.2 Q11.4,17.3 12.7,16.2" stroke="#2d1b4e" stroke-width="1.05" fill="none" stroke-linecap="round"/>`,
+  },
+  {
+    // 2 — teal slime: tall blob, single big eye, drip on top
+    body: '#1abc9c', dark: '#0e9f7e', ink: '#0b3b33',
+    shape: `<path d="M10,1.8 C15.5,1.8 18,6.2 18,11.5 C18,16.7 14.6,19.6 10,19.6 C5.4,19.6 2,16.7 2,11.5 C2,6.2 4.5,1.8 10,1.8 Z" fill="#1abc9c"/>
+      <path d="M2.3,13.6 C3.4,17.4 6.4,19.6 10,19.6 C13.6,19.6 16.6,17.4 17.7,13.6 Z" fill="#0e9f7e" opacity=".42"/>`,
+    crown: `<line x1="10" y1="2.4" x2="10" y2="0.2" stroke="#1abc9c" stroke-width="1.2" stroke-linecap="round"/>
+      <circle cx="10" cy="-0.9" r="1.6" fill="#76e8cf"/>
+      <circle cx="9.5" cy="-1.4" r=".55" fill="#fff"/>
+      <ellipse cx="6.6" cy="5.4" rx="2.1" ry="1.3" fill="#fff" opacity=".3"/>`,
+    face: `<circle cx="10" cy="10.6" r="4.5" fill="#fff"/>
+      <circle cx="10.3" cy="11" r="2.35" fill="#0b3b33"/>
+      <circle cx="9.3" cy="9.8" r=".95" fill="#fff"/>
+      <circle cx="11.4" cy="12.2" r=".42" fill="#fff" opacity=".8"/>
+      <path d="M6.9,16.6 Q10,19.2 13.1,16.6" stroke="#0b3b33" stroke-width="1.15" fill="none" stroke-linecap="round"/>`,
+  },
+];
+
 function getEnemySpriteSVG(id) {
-  const colors     = ['#e74c3c', '#a855f7', '#1abc9c'];
-  const darkColors = ['#922b21', '#7c3aed', '#0e9f7e'];
-  const c  = colors[id % 3];
-  const cd = darkColors[id % 3];
-
-  const topFeatures = [
-    // id=0 red: angular horns + angry brows
-    `<polygon points="7,3 5.5,0 8.5,3" fill="${cd}"/><polygon points="13,3 11.5,0 14.5,3" fill="${cd}"/>
-     <line x1="6" y1="8" x2="8.5" y2="7" stroke="${cd}" stroke-width=".9"/><line x1="11.5" y1="7" x2="14" y2="8" stroke="${cd}" stroke-width=".9"/>`,
-    // id=1 purple: antennae with ball tips + raised brows
-    `<line x1="8.5" y1="1.5" x2="7" y2="-0.5" stroke="${cd}" stroke-width="1.3" stroke-linecap="round"/>
-     <circle cx="7" cy="-0.5" r="1.3" fill="${cd}"/>
-     <line x1="11.5" y1="1.5" x2="13" y2="-0.5" stroke="${cd}" stroke-width="1.3" stroke-linecap="round"/>
-     <circle cx="13" cy="-0.5" r="1.3" fill="${cd}"/>`,
-    // id=2 teal: rounded bumps + spots
-    `<circle cx="6.5" cy="3.5" r="1.4" fill="${cd}" opacity=".7"/>
-     <circle cx="13.5" cy="4" r="1.1" fill="${cd}" opacity=".65"/>
-     <circle cx="10" cy="2.5" r="1.2" fill="${cd}" opacity=".6"/>`,
-  ];
-  const mouths = [
-    `<path d="M7.5,14.5 Q10,13 12.5,14.5" stroke="#fff" stroke-width=".9" fill="none" stroke-linecap="round"/>`,
-    `<path d="M7,14.5 Q10,17 13,14.5" stroke="#fff" stroke-width=".9" fill="none" stroke-linecap="round"/>`,
-    `<path d="M7.5,14 Q10,16.5 12.5,14" stroke="#fff" stroke-width=".9" fill="none" stroke-linecap="round"/>
-     <line x1="10" y1="14" x2="10" y2="16" stroke="#fff" stroke-width=".7"/>`,
-  ];
-
-  /* viewBox "0 -3 20 27" gives 3 units above y=0 so purple enemy's antenna balls (cy=-0.5 r=1.3) render fully */
+  const s = ENEMY_SKINS[id % ENEMY_SKINS.length];
+  /* viewBox "0 -3 20 27" gives 3 units above y=0 so antennae/horns render fully */
   return `<svg viewBox="0 -3 20 27" xmlns="http://www.w3.org/2000/svg" preserveAspectRatio="xMidYMid meet">
-    <g class="bomb-body">
-      <ellipse cx="10" cy="10.5" rx="8" ry="9" fill="${c}"/>
-      ${topFeatures[id % 3]}
-      <circle cx="7"  cy="9.5" r="2.3" fill="#fff"/>
-      <circle cx="13" cy="9.5" r="2.3" fill="#fff"/>
-      <circle cx="7.6"  cy="10" r="1.2" fill="#1a1a2e"/>
-      <circle cx="13.6" cy="10" r="1.2" fill="#1a1a2e"/>
-      <circle cx="8"  cy="9.5" r=".45" fill="#fff"/>
-      <circle cx="14" cy="9.5" r=".45" fill="#fff"/>
-      ${mouths[id % 3]}
+    <ellipse cx="10" cy="23.4" rx="5.2" ry="1.1" fill="#000" opacity=".28"/>
+    <g class="bomb-leg-l">
+      <line x1="7" y1="18.5" x2="6.7" y2="22.3" stroke="${s.dark}" stroke-width="2.9" stroke-linecap="round"/>
+      <ellipse cx="6.3" cy="23.1" rx="1.9" ry="1.2" fill="${s.ink}"/>
     </g>
-    <g class="bomb-leg-l"><line x1="7"  y1="18.5" x2="7"  y2="23.5" stroke="${c}" stroke-width="2.6" stroke-linecap="round"/></g>
-    <g class="bomb-leg-r"><line x1="13" y1="18.5" x2="13" y2="23.5" stroke="${c}" stroke-width="2.6" stroke-linecap="round"/></g>
+    <g class="bomb-leg-r">
+      <line x1="13" y1="18.5" x2="13.3" y2="22.3" stroke="${s.dark}" stroke-width="2.9" stroke-linecap="round"/>
+      <ellipse cx="13.7" cy="23.1" rx="1.9" ry="1.2" fill="${s.ink}"/>
+    </g>
+    <g class="bomb-body">
+      ${s.crown}
+      ${s.shape}
+      ${s.face}
+    </g>
   </svg>`;
 }
 
@@ -463,38 +530,191 @@ function killBombEnemy(enemy) {
   if (bombEnemies.every(e => !e.alive)) endBombGame('won');
 }
 
-// ── 9. Enemy AI (move + place bombs) ────────────────────────────
+// ── 9. Enemy AI — danger map ────────────────────────────────────
+// Cells are keyed "r,c" in a Set so lookups stay O(1) inside the BFS below.
+
+/* Mirrors explodeBomb()'s tile walk so the AI's idea of a blast matches the
+   real one exactly: stop at a wall, include (then stop at) a soft block. */
+function addBombTilesTo(set, br, bc, radius) {
+  set.add(`${br},${bc}`);
+  BOMB_DIRECTIONS.forEach(({ dr, dc }) => {
+    for (let step = 1; step <= radius; step++) {
+      const nr = br + dr * step, nc = bc + dc * step;
+      if (nr < 0 || nr >= BOMB_ROWS || nc < 0 || nc >= BOMB_COLS) break;
+      if (bombGrid[nr][nc] === 'wall') break;
+      set.add(`${nr},${nc}`);
+      if (bombGrid[nr][nc] === 'soft') break;
+    }
+  });
+}
+
+function computeDangerSet() {
+  const set = new Set();
+  bombBlastCells.forEach(({ r, c }) => set.add(`${r},${c}`));
+  bombActiveBombs.forEach(b => addBombTilesTo(set, b.r, b.c, b.radius));
+  return set;
+}
+
+// ── 9a. Enemy AI — pathfinding ──────────────────────────────────
+
+/* Breadth-first search from (sr,sc) over walkable cells, returning only the
+   FIRST step of the shortest path to a cell satisfying isGoal — or null if
+   unreachable. Cells in blockedSet can be entered as a goal but never passed
+   through, which is what keeps an enemy from strolling into a live blast. */
+function bfsFirstStep(sr, sc, isGoal, blockedSet) {
+  const startKey = `${sr},${sc}`;
+  const prev = new Map();
+  const seen = new Set([startKey]);
+  const queue = [{ r: sr, c: sc }];
+  while (queue.length > 0) {
+    const cur = queue.shift();
+    for (const { dr, dc } of BOMB_DIRECTIONS) {
+      const nr = cur.r + dr, nc = cur.c + dc;
+      const key = `${nr},${nc}`;
+      if (seen.has(key) || !isBombWalkable(nr, nc)) continue;
+      seen.add(key);
+      prev.set(key, `${cur.r},${cur.c}`);
+      if (isGoal(nr, nc, key)) {
+        let step = key;
+        while (prev.get(step) !== startKey) step = prev.get(step);
+        const [r, c] = step.split(',').map(Number);
+        return { r, c };
+      }
+      if (blockedSet && blockedSet.has(key)) continue;
+      queue.push({ r: nr, c: nc });
+    }
+  }
+  return null;
+}
+
+/* Could the enemy still walk clear of its own blast within a few steps?
+   Without this check an enemy happily blows itself up. */
+function enemyHasEscapeRoute(enemy, danger) {
+  const hypothetical = new Set(danger);
+  addBombTilesTo(hypothetical, enemy.r, enemy.c, ENEMY_BOMB_RADIUS);
+  const seen = new Set([`${enemy.r},${enemy.c}`]);
+  let frontier = [{ r: enemy.r, c: enemy.c }];
+  for (let depth = 1; depth <= ENEMY_ESCAPE_DEPTH; depth++) {
+    const next = [];
+    for (const cur of frontier) {
+      for (const { dr, dc } of BOMB_DIRECTIONS) {
+        const nr = cur.r + dr, nc = cur.c + dc;
+        const key = `${nr},${nc}`;
+        if (seen.has(key) || !isBombWalkable(nr, nc)) continue;
+        seen.add(key);
+        if (!hypothetical.has(key)) return true;
+        next.push({ r: nr, c: nc });
+      }
+    }
+    frontier = next;
+  }
+  return false;
+}
+
+// ── 9b. Enemy AI — targeting ────────────────────────────────────
+
+function enemyHasLineOnPlayer(enemy) {
+  if (!bombPlayer.visible) return false;
+  const dr = bombPlayer.r - enemy.r, dc = bombPlayer.c - enemy.c;
+  if (dr !== 0 && dc !== 0) return false;              // not aligned
+  const dist = Math.abs(dr) + Math.abs(dc);
+  if (dist === 0 || dist > ENEMY_SIGHT_RANGE) return false;
+  const stepR = Math.sign(dr), stepC = Math.sign(dc);
+  for (let k = 1; k < dist; k++) {
+    if (bombGrid[enemy.r + stepR * k][enemy.c + stepC * k] !== 'floor') return false;
+  }
+  return true;
+}
+
+function enemyNextToSoftBlock(enemy) {
+  return BOMB_DIRECTIONS.some(({ dr, dc }) => {
+    const nr = enemy.r + dr, nc = enemy.c + dc;
+    return bombGrid[nr]?.[nc] === 'soft';
+  });
+}
+
+function cellHasOtherEnemy(enemy, r, c) {
+  return bombEnemies.some(e => e !== enemy && e.alive && e.r === r && e.c === c);
+}
+
+/* allowDanger is only true when the enemy is ALREADY standing in a blast zone.
+   Standing on a safe tile with nothing but blast zones around it, the right
+   move is to hold still and wait the fuse out — walking into a blast to keep
+   moving is exactly the behaviour that made the old AI look brainless. */
+function randomEnemyStep(enemy, danger, allowDanger) {
+  const walkable = BOMB_DIRECTIONS
+    .map(({ dr, dc }) => ({ r: enemy.r + dr, c: enemy.c + dc }))
+    .filter(({ r, c }) => isBombWalkable(r, c) && !cellHasOtherEnemy(enemy, r, c));
+  const safe = walkable.filter(({ r, c }) => !danger.has(`${r},${c}`));
+  const pool = safe.length > 0 ? safe : (allowDanger ? walkable : []);
+  if (pool.length === 0) return null;
+  return pool[Math.floor(Math.random() * pool.length)];
+}
+
+// ── 9c. Enemy AI — tick ─────────────────────────────────────────
+
+function placeEnemyBomb(enemy, sprite) {
+  const bomb = { r: enemy.r, c: enemy.c, radius: ENEMY_BOMB_RADIUS, fromEnemy: true };
+  bombActiveBombs.push(bomb);
+  if (sprite) triggerPlaceBomb(sprite);
+  setTimeout(() => explodeBomb(bomb), BOMB_FUSE_MS);
+  enemy.bombCooldown = ENEMY_BOMB_COOLDOWN;
+}
 
 function bombEnemyTick() {
   if (bombGameState !== 'playing') return;
+  let danger = computeDangerSet();
+
   bombEnemies.forEach((enemy, i) => {
     if (!enemy.alive) return;
+    const sprite = bombEnemySprites[i];
+    if (enemy.bombCooldown > 0) enemy.bombCooldown--;
 
-    // Move
-    const options = BOMB_DIRECTIONS
-      .map(({ dr, dc }) => ({ r: enemy.r + dr, c: enemy.c + dc }))
-      .filter(({ r, c }) => isBombWalkable(r, c));
-    if (options.length > 0) {
-      const pick = options[Math.floor(Math.random() * options.length)];
-      enemy.r = pick.r;
-      enemy.c = pick.c;
-      triggerEnemyWalk(bombEnemySprites[i]);
-    }
+    const standingInDanger = danger.has(`${enemy.r},${enemy.c}`);
 
-    // Enemy bomb logic (cooldown)
-    if (enemy.bombCooldown > 0) {
-      enemy.bombCooldown--;
-    } else if (Math.random() < ENEMY_BOMB_CHANCE) {
-      // Don't place if a bomb already on this cell
-      if (!bombActiveBombs.some(b => b.r === enemy.r && b.c === enemy.c)) {
-        const bomb = { r: enemy.r, c: enemy.c, radius: ENEMY_BOMB_RADIUS, fromEnemy: true };
-        bombActiveBombs.push(bomb);
-        triggerPlaceBomb(bombEnemySprites[i]);
-        setTimeout(() => explodeBomb(bomb), BOMB_FUSE_MS);
-        enemy.bombCooldown = ENEMY_BOMB_COOLDOWN;
+    // 1. Attack — bomb the player on sight, or dig through a soft block.
+    //    Never while already standing in a blast, and never without an exit.
+    if (!standingInDanger && enemy.bombCooldown === 0 &&
+        !bombActiveBombs.some(b => b.r === enemy.r && b.c === enemy.c)) {
+      const aimed = enemyHasLineOnPlayer(enemy) &&
+        Math.abs(bombPlayer.r - enemy.r) + Math.abs(bombPlayer.c - enemy.c) <= ENEMY_BOMB_RADIUS + 1;
+      const wantsBomb = aimed
+        ? Math.random() < ENEMY_BOMB_CHANCE_AIMED
+        : enemyNextToSoftBlock(enemy) && Math.random() < ENEMY_BOMB_CHANCE_DIG;
+      if (wantsBomb && enemyHasEscapeRoute(enemy, danger)) {
+        placeEnemyBomb(enemy, sprite);
+        danger = computeDangerSet();   // its own bomb now threatens it
       }
     }
+
+    // 2. Move — flee a blast first, otherwise hunt the player, otherwise wander
+    const inDangerNow = danger.has(`${enemy.r},${enemy.c}`);
+    let step = null;
+    if (inDangerNow) {
+      // Fleeing may have to cross danger, so nothing is blocked here — and it
+      // deliberately ignores enemy overlap, since survival beats tidiness
+      step = bfsFirstStep(enemy.r, enemy.c, (r, c, key) => !danger.has(key), null);
+    } else if (bombPlayer.visible &&
+               Math.abs(bombPlayer.r - enemy.r) + Math.abs(bombPlayer.c - enemy.c) <= ENEMY_CHASE_RANGE &&
+               Math.random() < ENEMY_CHASE_CHANCE) {
+      step = bfsFirstStep(
+        enemy.r, enemy.c,
+        (r, c, key) => r === bombPlayer.r && c === bombPlayer.c && !danger.has(key),
+        danger
+      );
+      if (step && cellHasOtherEnemy(enemy, step.r, step.c)) step = null;
+    }
+    if (!step) step = randomEnemyStep(enemy, danger, inDangerNow);
+
+    if (step) {
+      const dc = step.c - enemy.c;
+      enemy.r = step.r;
+      enemy.c = step.c;
+      if (dc !== 0 && sprite) sprite.classList.toggle('bomb-sprite--facing-left', dc < 0);
+      if (sprite) triggerEnemyWalk(sprite);
+    }
   });
+
   renderBombBoard();
 }
 
@@ -545,7 +765,7 @@ function resetBombGame() {
 
   // Reset sprite states
   bombPlayerSprite?.classList.remove('bomb-sprite--walking', 'bomb-sprite--facing-left', 'bomb-sprite--placing');
-  bombEnemySprites.forEach(sp => sp?.classList.remove('bomb-sprite--walking', 'bomb-sprite--placing'));
+  bombEnemySprites.forEach(sp => sp?.classList.remove('bomb-sprite--walking', 'bomb-sprite--facing-left', 'bomb-sprite--placing'));
 
   hideBombOverlay();
   updateBombHud();
