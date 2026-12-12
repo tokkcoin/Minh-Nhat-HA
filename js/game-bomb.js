@@ -438,7 +438,9 @@ function moveBombPlayer(dr, dc) {
 
 function placeBomb() {
   if (bombGameState !== 'playing' || bombPlayer.respawning) return;
-  if (bombActiveBombs.length >= bombPlayer.maxBombs) return;
+  // Count only the player's own bombs — bombActiveBombs is shared with the
+  // enemies, and counting theirs would lock the player out of bombing
+  if (bombActiveBombs.filter(b => !b.fromEnemy).length >= bombPlayer.maxBombs) return;
   if (bombActiveBombs.some(b => b.r === bombPlayer.r && b.c === bombPlayer.c)) return;
   const bomb = { r: bombPlayer.r, c: bombPlayer.c, radius: bombPlayer.blastRadius, fromEnemy: false };
   bombActiveBombs.push(bomb);
@@ -560,8 +562,9 @@ function computeDangerSet() {
 /* Breadth-first search from (sr,sc) over walkable cells, returning only the
    FIRST step of the shortest path to a cell satisfying isGoal — or null if
    unreachable. Cells in blockedSet can be entered as a goal but never passed
-   through, which is what keeps an enemy from strolling into a live blast. */
-function bfsFirstStep(sr, sc, isGoal, blockedSet) {
+   through, which is what keeps an enemy from strolling into a live blast.
+   Cells in avoidSet count as walls — neither goal nor waypoint. */
+function bfsFirstStep(sr, sc, isGoal, blockedSet, avoidSet) {
   const startKey = `${sr},${sc}`;
   const prev = new Map();
   const seen = new Set([startKey]);
@@ -572,6 +575,8 @@ function bfsFirstStep(sr, sc, isGoal, blockedSet) {
       const nr = cur.r + dr, nc = cur.c + dc;
       const key = `${nr},${nc}`;
       if (seen.has(key) || !isBombWalkable(nr, nc)) continue;
+      // avoidSet behaves like a wall: not a goal, and not walked through
+      if (avoidSet && avoidSet.has(key)) continue;
       seen.add(key);
       prev.set(key, `${cur.r},${cur.c}`);
       if (isGoal(nr, nc, key)) {
@@ -644,7 +649,9 @@ function cellHasOtherEnemy(enemy, r, c) {
 function randomEnemyStep(enemy, danger, allowDanger) {
   const walkable = BOMB_DIRECTIONS
     .map(({ dr, dc }) => ({ r: enemy.r + dr, c: enemy.c + dc }))
-    .filter(({ r, c }) => isBombWalkable(r, c) && !cellHasOtherEnemy(enemy, r, c));
+    .filter(({ r, c }) => isBombWalkable(r, c) && !cellHasOtherEnemy(enemy, r, c) &&
+                          // don't wander onto the player either — see the chase branch
+                          !(bombPlayer.visible && bombPlayer.r === r && bombPlayer.c === c));
   const safe = walkable.filter(({ r, c }) => !danger.has(`${r},${c}`));
   const pool = safe.length > 0 ? safe : (allowDanger ? walkable : []);
   if (pool.length === 0) return null;
@@ -671,13 +678,17 @@ function bombEnemyTick() {
     if (enemy.bombCooldown > 0) enemy.bombCooldown--;
 
     const standingInDanger = danger.has(`${enemy.r},${enemy.c}`);
+    const playerDist = bombPlayer.visible
+      ? Math.abs(bombPlayer.r - enemy.r) + Math.abs(bombPlayer.c - enemy.c)
+      : Infinity;
 
     // 1. Attack — bomb the player on sight, or dig through a soft block.
     //    Never while already standing in a blast, and never without an exit.
     if (!standingInDanger && enemy.bombCooldown === 0 &&
         !bombActiveBombs.some(b => b.r === enemy.r && b.c === enemy.c)) {
-      const aimed = enemyHasLineOnPlayer(enemy) &&
-        Math.abs(bombPlayer.r - enemy.r) + Math.abs(bombPlayer.c - enemy.c) <= ENEMY_BOMB_RADIUS + 1;
+      // Only take the shot its own blast can actually reach — a bomb thrown
+      // one tile short just burns the cooldown and forces a pointless retreat
+      const aimed = playerDist <= ENEMY_BOMB_RADIUS && enemyHasLineOnPlayer(enemy);
       const wantsBomb = aimed
         ? Math.random() < ENEMY_BOMB_CHANCE_AIMED
         : enemyNextToSoftBlock(enemy) && Math.random() < ENEMY_BOMB_CHANCE_DIG;
@@ -689,22 +700,37 @@ function bombEnemyTick() {
 
     // 2. Move — flee a blast first, otherwise hunt the player, otherwise wander
     const inDangerNow = danger.has(`${enemy.r},${enemy.c}`);
+    /* The player's tile is a wall as far as enemy pathing is concerned — not a
+       destination AND not a waypoint. Without the waypoint half, a fleeing
+       enemy routes straight through the player and ends its turn standing on
+       top of them, since nothing in this game collides on contact. */
+    const playerTile = bombPlayer.visible
+      ? new Set([`${bombPlayer.r},${bombPlayer.c}`])
+      : null;
+
     let step = null;
+    let holdPosition = false;
     if (inDangerNow) {
       // Fleeing may have to cross danger, so nothing is blocked here — and it
       // deliberately ignores enemy overlap, since survival beats tidiness
-      step = bfsFirstStep(enemy.r, enemy.c, (r, c, key) => !danger.has(key), null);
-    } else if (bombPlayer.visible &&
-               Math.abs(bombPlayer.r - enemy.r) + Math.abs(bombPlayer.c - enemy.c) <= ENEMY_CHASE_RANGE &&
-               Math.random() < ENEMY_CHASE_CHANCE) {
+      step = bfsFirstStep(enemy.r, enemy.c, (r, c, key) => !danger.has(key), null, playerTile);
+    } else if (playerDist === 1) {
+      // Already cornered them: stand your ground so the bomb lands, instead of
+      // wandering off the kill. (playerDist is Infinity while respawning.)
+      holdPosition = true;
+    } else if (playerDist <= ENEMY_CHASE_RANGE && Math.random() < ENEMY_CHASE_CHANCE) {
+      /* Hunt to a tile NEXT TO the player, never onto them: nothing in this
+         game damages on contact, so stepping onto the player would only stack
+         the two sprites on one cell. Cornering and bombing is the real kill. */
       step = bfsFirstStep(
         enemy.r, enemy.c,
-        (r, c, key) => r === bombPlayer.r && c === bombPlayer.c && !danger.has(key),
-        danger
+        (r, c, key) => Math.abs(bombPlayer.r - r) + Math.abs(bombPlayer.c - c) === 1 &&
+                       !danger.has(key),
+        danger, playerTile
       );
       if (step && cellHasOtherEnemy(enemy, step.r, step.c)) step = null;
     }
-    if (!step) step = randomEnemyStep(enemy, danger, inDangerNow);
+    if (!step && !holdPosition) step = randomEnemyStep(enemy, danger, inDangerNow);
 
     if (step) {
       const dc = step.c - enemy.c;
