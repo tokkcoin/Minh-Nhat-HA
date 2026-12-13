@@ -1,7 +1,7 @@
 /* ============================================================
-   Life Balance — game-bomb.css  v7
+   Life Balance — game-bomb.css  v8
    "Đại Chiến Bom" — bomb-placing maze arcade mini-game.
-   Full-screen board · 2× D-pad · Sprite-layer characters
+   13×11 camera window onto a 27×21 map · 2× D-pad · Sprite-layer characters
    CSS limb animations via transform-box: view-box
    ============================================================ */
 
@@ -33,24 +33,46 @@
 .bomb-hud__label { font-size: 11px; text-transform: uppercase; letter-spacing: .6px; color: var(--text-muted); }
 .bomb-hud__value { font-size: 14px; font-weight: 700; color: var(--text-primary); }
 
-/* ── 3. Board ── */
+/* ── 3. Board + Camera ── */
+/* .bomb-board-wrap is the fixed window onto the map (13x11 cells, the size the
+   whole board used to be), .bomb-camera is the full 27x21 map panned inside it
+   by game-bomb.js, and .bomb-board is the grid filling the camera. The frame
+   lives on the window, not the board, so its border and rounded corners stay
+   put instead of sliding away with the map. */
 .bomb-board-wrap {
   position: relative;
+  width: 100%;
+  aspect-ratio: 13 / 11;
+  overflow: hidden;
+  background: var(--border);
+  border: 2px solid var(--border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-md);
+}
+
+.bomb-camera {
+  position: absolute;
+  top: 0;
+  left: 0;
+  /* --bomb-cols/--view-cols are set from the JS constants in buildBombBoardCells
+     so the two can never drift apart */
+  width:  calc(100% * var(--bomb-cols, 27) / var(--view-cols, 13));
+  height: calc(100% * var(--bomb-rows, 21) / var(--view-rows, 11));
+  /* --bomb-cam-ms matches the player's move cooldown exactly: if the camera and
+     the player sprite glide at different speeds the player visibly drifts off
+     centre and snaps back on every step. */
+  transition: transform var(--bomb-cam-ms, 0.1s) linear;
+  will-change: transform;
 }
 
 .bomb-board {
   display: grid;
-  grid-template-columns: repeat(13, 1fr);
-  grid-template-rows: repeat(11, 1fr);
+  grid-template-columns: repeat(var(--bomb-cols, 27), 1fr);
+  grid-template-rows: repeat(var(--bomb-rows, 21), 1fr);
   gap: 1px;
   width: 100%;
-  aspect-ratio: 13 / 11;
+  height: 100%;
   background: var(--border);
-  border: 2px solid var(--border);
-  border-radius: var(--radius-md);
-  overflow: hidden;
-  box-shadow: var(--shadow-md);
-  position: relative;
 }
 
 .bomb-cell {
@@ -102,19 +124,21 @@
 }
 
 /* ── 4. Sprite Layer ── */
-/* Sits inside .bomb-board-wrap, offset by board border so sprites
-   align exactly with cell content areas */
+/* Sits inside .bomb-camera and covers it exactly, so a sprite's percentage
+   position is in MAP coordinates and the camera's transform pans terrain and
+   characters as one piece. (The 2px border moved to .bomb-board-wrap, which is
+   outside the camera, so the layer no longer needs to inset itself past it.) */
 .bomb-sprite-layer {
   position: absolute;
-  left: 2px; right: 2px; top: 2px; bottom: 2px;
+  inset: 0;
   pointer-events: none;
   z-index: 2;
 }
 
 .bomb-sprite {
   position: absolute;
-  width:  calc(100% / 13);
-  height: calc(100% / 11);
+  width:  calc(100% / var(--bomb-cols, 27));
+  height: calc(100% / var(--bomb-rows, 21));
   display: flex;
   align-items: center;
   justify-content: center;
@@ -124,6 +148,13 @@
   transition: left var(--bomb-move-ms, 0.1s) linear, top var(--bomb-move-ms, 0.1s) linear;
   will-change: left, top;
 }
+
+/* A defeated enemy has to leave the map. The browser's own [hidden] rule is
+   display:none on a bare attribute selector, which this class selector's
+   display:flex outranks — so without this line `sprite.hidden = true` does
+   nothing at all and dead enemies stay frozen on the board. Same reason
+   .bomb-overlay[hidden] exists further down. */
+.bomb-sprite[hidden] { display: none; }
 
 .bomb-sprite svg {
   /* 96% — the redrawn sprites carry more detail (eyes, boots, fangs), which

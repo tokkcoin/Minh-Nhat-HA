@@ -8,7 +8,7 @@
   <link rel="manifest" href="/manifest.json" />
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%23a9754f'/><text x='50%' y='55%' dominant-baseline='middle' text-anchor='middle' font-family='Inter,sans-serif' font-weight='800' font-size='16' fill='white'>LB</text></svg>" />
   <link rel="stylesheet" href="css/style.css?v=53" />
-  <link rel="stylesheet" href="css/game-bomb.css?v=7" />
+  <link rel="stylesheet" href="css/game-bomb.css?v=8" />
 </head>
 <body>
 
@@ -56,8 +56,12 @@
       </div>
     </div>
 
+    <!-- .bomb-board-wrap is the 13x11 window; .bomb-camera holds the full 27x21
+         map (board + sprite layer) and is panned to keep the player centred -->
     <div class="bomb-board-wrap">
-      <div class="bomb-board" id="bomb-board" role="img" aria-label="Bàn cờ mê cung đặt bom"></div>
+      <div class="bomb-camera">
+        <div class="bomb-board" id="bomb-board" role="img" aria-label="Bàn cờ mê cung đặt bom"></div>
+      </div>
 
       <div class="bomb-overlay" id="bomb-overlay" hidden>
         <div class="bomb-overlay__card">
@@ -87,6 +91,6 @@
 
   <script src="https://sdk.minepi.com/pi-sdk.js"></script>
   <script src="js/common.js?v=11"></script>
-  <script src="js/game-bomb.js?v=8"></script>
+  <script src="js/game-bomb.js?v=9"></script>
 </body>
 </html>

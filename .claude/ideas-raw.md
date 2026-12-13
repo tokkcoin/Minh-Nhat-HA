@@ -10,6 +10,12 @@ This log can only contain messages that were actually sent to me (Claude) in a c
 
 ---
 
+## 7. 2026-12-13
+
+> mở rộng bản đồ lớn gấp 4 lần, 
+> khi di chuyển góc nhìn sẽ tự động giữ nhân vật ở trung tâm.
+> nhân vật npc bị gạ gục sẽ biến mất khỏi bản đồ
+
 ## 6. 2026-12-12
 
 > bỏ hiện thông báo khi ăn các items tăng sức mạnh như "giầy , thêm boom, thêm khoảng cách nổ mìn" thêm các item như tăng tốc tối đa trong 10s và items ăn vô bị choáng,

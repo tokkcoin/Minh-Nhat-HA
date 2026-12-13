@@ -1,5 +1,5 @@
 /* ============================================================
-   Life Balance — game-bomb.js  v8
+   Life Balance — game-bomb.js  v9
    "Đại Chiến Bom" — bomb-placing maze arcade game.
    - Persistent sprite layer (CSS transition movement)
    - SVG limb animations (arm/leg swing via transform-box)
@@ -8,14 +8,23 @@
    - Enemy AI: BFS chase, blast-danger map, escape-checked bombing
    - Items: ⚡ 10s max-speed dash + 💫 stun trap, no pickup toasts
    - Enemies collect items too (and path around the 💫 trap)
+   - 27x21 map (~4x) scrolled by a camera that keeps the player centred
+   - Defeated enemies leave the map
    ============================================================ */
 
 'use strict';
 
 // ── 1. Constants ───────────────────────────────────────────────
 
-const BOMB_ROWS = 11;
-const BOMB_COLS = 13;
+/* Map size vs camera window. The board is 27x21 = 567 cells, just under 4x the
+   old 13x11 = 143, and the camera still shows exactly 13x11 so cells keep the
+   size they had. Both dimensions must stay ODD: the pillar grid is "even row
+   AND even column", so an even dimension would put a row of pillars flush
+   against the border and wall off the lane that runs along that edge. */
+const BOMB_ROWS = 21;
+const BOMB_COLS = 27;
+const VIEW_ROWS = 11;
+const VIEW_COLS = 13;
 const BOMB_FUSE_MS       = 2000;
 const BLAST_DURATION_MS  = 400;
 const RESPAWN_DELAY_MS   = 900;
@@ -70,12 +79,25 @@ const POWERUP_INFO = {
 const POWERUP_TYPES = Object.keys(POWERUP_INFO);
 const POWERUP_WEIGHT_TOTAL = POWERUP_TYPES.reduce((sum, t) => sum + POWERUP_INFO[t].weight, 0);
 
-const BOMB_SPAWN_CORNERS = [
-  { r: 1, c: 1 },
+/* Spawn points, player first. Every one sits on odd/odd so it is never a pillar
+   and always has open neighbours. Four corners plus three along the middle
+   column: on a map this size, four corner spawns alone leave the player walking
+   for a minute before meeting anything. */
+const _MID_R = Math.floor(BOMB_ROWS / 2) - 1;   // 9 — odd, so not a pillar row
+const _MID_C = Math.floor(BOMB_COLS / 2);       // 13 — odd
+const BOMB_SPAWN_POINTS = [
+  { r: 1, c: 1 },                                   // player
   { r: 1, c: BOMB_COLS - 2 },
   { r: BOMB_ROWS - 2, c: 1 },
   { r: BOMB_ROWS - 2, c: BOMB_COLS - 2 },
+  { r: 1, c: _MID_C },
+  { r: BOMB_ROWS - 2, c: _MID_C },
+  { r: _MID_R, c: _MID_C },
 ];
+/* Six enemies on ~4x the area — half the old density, because these enemies
+   hunt and bomb rather than wander, and the camera only shows a quarter of the
+   map at a time. One constant to turn up if matches feel empty. */
+const ENEMY_COUNT = Math.min(6, BOMB_SPAWN_POINTS.length - 1);
 const BOMB_DIRECTIONS = [
   { dr: -1, dc: 0 }, { dr: 1, dc: 0 },
   { dr: 0, dc: -1 }, { dr: 0, dc: 1 },
@@ -88,16 +110,42 @@ const ENEMY_BOMB_SVG  = `<svg viewBox="0 -2 20 22" fill="none" xmlns="http://www
 
 // ── 1b. Map Configs ────────────────────────────────────────────
 
+/* Both layouts are derived from the map size rather than hardcoded cell
+   numbers: they were drawn for the old 13x11 board and would otherwise sit as a
+   small blob in one corner of the 27x21 one. Each now leaves gates, so neither
+   can seal a region off — anything walled in (a spawn point, or a power-up from
+   a soft block nobody can reach) would be lost for the whole match. */
+const _MAP_MID_R = (BOMB_ROWS - 1) / 2;   // 10 — whole numbers because both
+const _MAP_MID_C = (BOMB_COLS - 1) / 2;   // 13 — dimensions are odd
+
 const _FORTRESS_WALLS = (() => {
   const w = [];
-  for (let c = 4; c <= 8; c++) { w.push({ r: 3, c }); w.push({ r: 7, c }); }
-  for (let r = 4; r <= 6; r++) { w.push({ r, c: 4 }); w.push({ r, c: 8 }); }
+  const r0 = _MAP_MID_R - 4, r1 = _MAP_MID_R + 4;
+  const c0 = _MAP_MID_C - 6, c1 = _MAP_MID_C + 6;
+  for (let c = c0; c <= c1; c++) {
+    if (c === _MAP_MID_C) continue;              // north + south gate
+    w.push({ r: r0, c }); w.push({ r: r1, c });
+  }
+  /* The side gates sit one row ABOVE centre because _MAP_MID_R is even, and an
+     even row is a pillar row — a gate there opens onto pillars on both sides
+     and seals itself shut. (Measured: it left 2 dead cells on the Pháo Đài map.)
+     The north/south gates are fine on _MAP_MID_C, which is odd. */
+  const gateR = _MAP_MID_R - 1;
+  for (let r = r0 + 1; r < r1; r++) {
+    if (r === gateR) continue;                   // west + east gate
+    w.push({ r, c: c0 }); w.push({ r, c: c1 });
+  }
   return w;
 })();
 const _CROSS_WALLS = (() => {
   const w = [];
-  for (let c = 2; c <= 10; c++) { if (c !== 6) w.push({ r: 5, c }); }
-  for (let r = 2; r <= 8;  r++) { if (r !== 5) w.push({ r, c: 6 }); }
+  // every 5th cell left open, so the four quadrants stay connected
+  for (let c = 2; c <= BOMB_COLS - 3; c++) {
+    if (c !== _MAP_MID_C && c % 5 !== 0) w.push({ r: _MAP_MID_R, c });
+  }
+  for (let r = 2; r <= BOMB_ROWS - 3; r++) {
+    if (r !== _MAP_MID_R && r % 5 !== 0) w.push({ r, c: _MAP_MID_C });
+  }
   return w;
 })();
 const MAP_CONFIGS = [
@@ -119,6 +167,7 @@ let bombPowerUps    = {};
 let bombGameState   = 'playing';
 let bombEnemyIntervalId = null;
 let bombCellEls     = [];
+let bombCellCache   = [];   // last class+glyph written per cell — see renderBombBoard
 let currentMapIdx   = -1;
 /* Bumped by every resetBombGame(). Timers that capture a specific enemy object
    check it before firing, so a step queued in the last half-second of a match
@@ -135,6 +184,7 @@ let bombWalkStopTimer = null;
 // DOM refs
 let bombBoardEl        = null;
 let bombBoardWrapEl    = null;
+let bombCameraEl       = null;   // the panned layer: board + sprites move together
 let bombLivesEl        = null;
 let bombEnemiesEl      = null;
 let bombPowerEl        = null;
@@ -158,7 +208,7 @@ function buildBombGrid(mapConfig) {
     grid.push(row);
   }
   const protectedSet = new Set();
-  BOMB_SPAWN_CORNERS.forEach(({ r, c }) => {
+  BOMB_SPAWN_POINTS.forEach(({ r, c }) => {
     protectedSet.add(`${r},${c}`);
     BOMB_DIRECTIONS.forEach(({ dr, dc }) => {
       const nr = r + dr, nc = c + dc;
@@ -319,14 +369,16 @@ function createSpriteLayer() {
   bombSpriteLayer?.remove();
   bombSpriteLayer = document.createElement('div');
   bombSpriteLayer.className = 'bomb-sprite-layer';
-  bombBoardWrapEl.appendChild(bombSpriteLayer);
+  // Inside the camera, not the viewport: sprites are placed in MAP coordinates
+  // and have to be panned by exactly the same transform as the terrain
+  bombCameraEl.appendChild(bombSpriteLayer);
 
   bombPlayerSprite = document.createElement('div');
   bombPlayerSprite.className = 'bomb-sprite bomb-sprite--player';
   bombPlayerSprite.innerHTML = getPlayerSpriteSVG();
   bombSpriteLayer.appendChild(bombPlayerSprite);
 
-  bombEnemySprites = [0, 1, 2].map(id => {
+  bombEnemySprites = Array.from({ length: ENEMY_COUNT }, (_, id) => {
     const el = document.createElement('div');
     el.className = 'bomb-sprite bomb-sprite--enemy';
     el.innerHTML = getEnemySpriteSVG(id);
@@ -355,10 +407,30 @@ function updateSpritePositions() {
       placeSpriteAt(sp, enemy.r, enemy.c);
       sp.hidden = false;
     } else {
+      // A defeated enemy leaves the map entirely. `hidden` alone was not enough:
+      // .bomb-sprite sets display:flex, which beats the browser's own
+      // [hidden]{display:none}, so dead enemies used to freeze in place and stay
+      // on screen. game-bomb.css now carries an explicit .bomb-sprite[hidden].
       sp.hidden = true;
     }
   });
   applySpriteEffects();
+  updateCamera();
+}
+
+/* Pans the camera so the player sits dead centre, stopping at the map edges
+   rather than showing blank space beyond them. translate() is a fraction of the
+   CAMERA's own size, and the camera is exactly BOMB_COLS x BOMB_ROWS cells, so
+   one cell is 1/BOMB_COLS of it — the same unit placeSpriteAt() uses. */
+function updateCamera() {
+  if (!bombCameraEl || !bombPlayer) return;
+  const travelX = 1 - VIEW_COLS / BOMB_COLS;   // how far the camera may pan
+  const travelY = 1 - VIEW_ROWS / BOMB_ROWS;
+  const wantX = (bombPlayer.c + 0.5 - VIEW_COLS / 2) / BOMB_COLS;
+  const wantY = (bombPlayer.r + 0.5 - VIEW_ROWS / 2) / BOMB_ROWS;
+  const x = Math.min(Math.max(wantX, 0), travelX);
+  const y = Math.min(Math.max(wantY, 0), travelY);
+  bombCameraEl.style.transform = `translate(${(-x * 100).toFixed(3)}%, ${(-y * 100).toFixed(3)}%)`;
 }
 
 /* Mirrors the live timed effects onto the sprite elements. It reads the same
@@ -381,8 +453,14 @@ function triggerPlayerWalk(dc) {
   if (dc < 0) bombPlayerFacing = 'left';
   else if (dc > 0) bombPlayerFacing = 'right';
   bombPlayerSprite.classList.toggle('bomb-sprite--facing-left', bombPlayerFacing === 'left');
-  // Glide no slower than the moves themselves, or the sprite lags the player
-  bombPlayerSprite.style.setProperty('--bomb-move-ms', `${playerMoveCooldownMs()}ms`);
+  /* Glide no slower than the moves themselves, or the sprite lags the player.
+     The camera gets the same duration under its own name: the two must move in
+     lockstep to hold the player still at centre, but --bomb-move-ms has to stay
+     off the camera element, or the enemy sprites inside it would inherit the
+     player's dash speed and start snapping between cells. */
+  const moveMs = `${playerMoveCooldownMs()}ms`;
+  bombPlayerSprite.style.setProperty('--bomb-move-ms', moveMs);
+  bombCameraEl?.style.setProperty('--bomb-cam-ms', moveMs);
   bombPlayerSprite.classList.add('bomb-sprite--walking');
   if (bombWalkStopTimer) clearTimeout(bombWalkStopTimer);
   bombWalkStopTimer = setTimeout(() => bombPlayerSprite?.classList.remove('bomb-sprite--walking'), 320);
@@ -403,6 +481,14 @@ function triggerPlaceBomb(sprite) {
 function buildBombBoardCells() {
   const fragment = document.createDocumentFragment();
   bombCellEls = [];
+  bombCellCache = [];
+  // The grid is sized from the constants so CSS can't drift from the JS map
+  bombBoardEl.style.setProperty('--bomb-cols', String(BOMB_COLS));
+  bombBoardEl.style.setProperty('--bomb-rows', String(BOMB_ROWS));
+  bombCameraEl?.style.setProperty('--bomb-cols', String(BOMB_COLS));
+  bombCameraEl?.style.setProperty('--bomb-rows', String(BOMB_ROWS));
+  bombCameraEl?.style.setProperty('--view-cols', String(VIEW_COLS));
+  bombCameraEl?.style.setProperty('--view-rows', String(VIEW_ROWS));
   for (let r = 0; r < BOMB_ROWS; r++) {
     const row = [];
     for (let c = 0; c < BOMB_COLS; c++) {
@@ -413,19 +499,29 @@ function buildBombBoardCells() {
       row.push(cell);
     }
     bombCellEls.push(row);
+    bombCellCache.push(new Array(BOMB_COLS).fill(''));
   }
   bombBoardEl.appendChild(fragment);
 }
 
+/* 567 cells now, redrawn on every player move and every enemy tick — at dash
+   speed that is ~20 passes a second. Two things keep it cheap: bombs and blast
+   cells are hashed once per pass instead of scanned per cell, and a cell only
+   touches the DOM when its own class or glyph actually changed, which in
+   practice is a handful of the 567. */
 function renderBombBoard() {
+  const blastSet = new Set();
+  bombBlastCells.forEach(({ r, c }) => blastSet.add(`${r},${c}`));
+  const bombMap = new Map();
+  bombActiveBombs.forEach(b => bombMap.set(`${b.r},${b.c}`, b));
+
   for (let r = 0; r < BOMB_ROWS; r++) {
     for (let c = 0; c < BOMB_COLS; c++) {
-      const cell  = bombCellEls[r][c];
-      const terrain = bombGrid[r][c];
-      let cls   = `bomb-cell bomb-cell--${terrain}`;
+      const key = `${r},${c}`;
+      let cls   = `bomb-cell bomb-cell--${bombGrid[r][c]}`;
       let glyph = '';
 
-      const puType = bombPowerUps[`${r},${c}`];
+      const puType = bombPowerUps[key];
       if (puType) {
         cls += ' bomb-cell--powerup';
         // A 💫 at 12px reads as just another sparkle, so the cell carries the
@@ -434,19 +530,22 @@ function renderBombBoard() {
         glyph = POWERUP_INFO[puType].glyph;
       }
 
-      const bomb = bombActiveBombs.find(b => b.r === r && b.c === c);
+      const bomb = bombMap.get(key);
       if (bomb) {
         cls  += ' bomb-cell--bomb';
         glyph = bomb.fromEnemy ? ENEMY_BOMB_SVG : PLAYER_BOMB_SVG;
       }
 
-      if (bombBlastCells.some(b => b.r === r && b.c === c)) {
+      if (blastSet.has(key)) {
         cls  += ' bomb-cell--blast';
         glyph = '';
       }
 
-      cell.className = cls;
-      cell.innerHTML = glyph;
+      const stamp = `${cls}|${glyph}`;
+      if (bombCellCache[r][c] === stamp) continue;
+      bombCellCache[r][c] = stamp;
+      bombCellEls[r][c].className = cls;
+      bombCellEls[r][c].innerHTML = glyph;
     }
   }
   updateSpritePositions();
@@ -622,8 +721,8 @@ function damageBombPlayer() {
   if (bombPlayer.lives <= 0) { endBombGame('lost'); return; }
   setTimeout(() => {
     if (bombGameState !== 'playing') return;
-    bombPlayer.r = BOMB_SPAWN_CORNERS[0].r;
-    bombPlayer.c = BOMB_SPAWN_CORNERS[0].c;
+    bombPlayer.r = BOMB_SPAWN_POINTS[0].r;
+    bombPlayer.c = BOMB_SPAWN_POINTS[0].c;
     bombPlayer.visible = true;
     bombPlayer.respawning = false;
     // Dying on a 💫 shouldn't respawn you still choáng, nor eat the rest of a ⚡
@@ -1012,12 +1111,12 @@ function resetBombGame() {
 
   bombGrid = buildBombGrid(mapConfig);
   bombPlayer = {
-    r: BOMB_SPAWN_CORNERS[0].r, c: BOMB_SPAWN_CORNERS[0].c,
+    r: BOMB_SPAWN_POINTS[0].r, c: BOMB_SPAWN_POINTS[0].c,
     lives: 3, visible: true, respawning: false, lastMoveAt: 0,
     blastRadius: 1, maxBombs: 1, speedLevel: 0,
     dashUntil: 0, stunUntil: 0,
   };
-  bombEnemies = BOMB_SPAWN_CORNERS.slice(1).map((pos, i) => ({
+  bombEnemies = BOMB_SPAWN_POINTS.slice(1, ENEMY_COUNT + 1).map((pos, i) => ({
     id: i, r: pos.r, c: pos.c, alive: true, bombCooldown: i * 2, // stagger start
     // Enemies start as weak as the player and grow by picking items up
     blastRadius: 1, maxBombs: 1, speedLevel: 0, stepCarry: 0,
@@ -1035,6 +1134,7 @@ function resetBombGame() {
                                 'bomb-sprite--stunned'];
   bombPlayerSprite?.classList.remove(...SPRITE_STATE_CLASSES);
   bombPlayerSprite?.style.removeProperty('--bomb-move-ms');
+  bombCameraEl?.style.removeProperty('--bomb-cam-ms');
   bombEnemySprites.forEach(sp => sp?.classList.remove(...SPRITE_STATE_CLASSES));
 
   hideBombOverlay();
@@ -1094,6 +1194,7 @@ function wireBombControls() {
 function initBombGame() {
   bombBoardEl        = document.getElementById('bomb-board');
   bombBoardWrapEl    = document.querySelector('.bomb-board-wrap');
+  bombCameraEl       = document.querySelector('.bomb-camera');
   bombLivesEl        = document.getElementById('bomb-lives');
   bombEnemiesEl      = document.getElementById('bomb-enemies');
   bombPowerEl        = document.getElementById('bomb-power');
@@ -1103,7 +1204,7 @@ function initBombGame() {
   bombOverlayTitleEl = document.getElementById('bomb-overlay-title');
   bombOverlayTextEl  = document.getElementById('bomb-overlay-text');
 
-  if (!bombBoardEl || !bombBoardWrapEl) {
+  if (!bombBoardEl || !bombBoardWrapEl || !bombCameraEl) {
     console.warn('game-bomb: board elements not found, skipping init');
     return;
   }
