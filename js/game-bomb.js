@@ -83,8 +83,12 @@ const POWERUP_WEIGHT_TOTAL = POWERUP_TYPES.reduce((sum, t) => sum + POWERUP_INFO
    and always has open neighbours. Four corners plus three along the middle
    column: on a map this size, four corner spawns alone leave the player walking
    for a minute before meeting anything. */
-const _MID_R = Math.floor(BOMB_ROWS / 2) - 1;   // 9 — odd, so not a pillar row
-const _MID_C = Math.floor(BOMB_COLS / 2);       // 13 — odd
+/* `| 1` forces odd. At 27x21 these land on 9 and 13 anyway, but the midpoint of
+   an odd dimension is only odd for some sizes (floor(25/2) = 12), and a spawn
+   point on an even/even cell IS a pillar — an enemy sealed inside a wall can
+   never be killed, so the match becomes unwinnable. */
+const _MID_R = (Math.floor(BOMB_ROWS / 2) - 1) | 1;   // 9
+const _MID_C = Math.floor(BOMB_COLS / 2) | 1;         // 13
 const BOMB_SPAWN_POINTS = [
   { r: 1, c: 1 },                                   // player
   { r: 1, c: BOMB_COLS - 2 },
@@ -482,13 +486,14 @@ function buildBombBoardCells() {
   const fragment = document.createDocumentFragment();
   bombCellEls = [];
   bombCellCache = [];
-  // The grid is sized from the constants so CSS can't drift from the JS map
-  bombBoardEl.style.setProperty('--bomb-cols', String(BOMB_COLS));
-  bombBoardEl.style.setProperty('--bomb-rows', String(BOMB_ROWS));
-  bombCameraEl?.style.setProperty('--bomb-cols', String(BOMB_COLS));
-  bombCameraEl?.style.setProperty('--bomb-rows', String(BOMB_ROWS));
-  bombCameraEl?.style.setProperty('--view-cols', String(VIEW_COLS));
-  bombCameraEl?.style.setProperty('--view-rows', String(VIEW_ROWS));
+  /* Every size the CSS needs comes from these four constants, set once on the
+     outermost element so the window's aspect-ratio, the camera's size, the grid
+     and the sprites all read the same numbers by inheritance. The CSS keeps
+     fallbacks so the board still renders if this never runs. */
+  bombBoardWrapEl.style.setProperty('--bomb-cols', String(BOMB_COLS));
+  bombBoardWrapEl.style.setProperty('--bomb-rows', String(BOMB_ROWS));
+  bombBoardWrapEl.style.setProperty('--view-cols', String(VIEW_COLS));
+  bombBoardWrapEl.style.setProperty('--view-rows', String(VIEW_ROWS));
   for (let r = 0; r < BOMB_ROWS; r++) {
     const row = [];
     for (let c = 0; c < BOMB_COLS; c++) {

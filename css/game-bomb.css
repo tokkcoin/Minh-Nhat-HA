@@ -42,7 +42,10 @@
 .bomb-board-wrap {
   position: relative;
   width: 100%;
-  aspect-ratio: 13 / 11;
+  /* The window's shape has to be the camera window's shape — this is the one
+     value that would silently letterbox or crop the view if it drifted from the
+     JS constants, so it reads them like everything else does. */
+  aspect-ratio: var(--view-cols, 13) / var(--view-rows, 11);
   overflow: hidden;
   background: var(--border);
   border: 2px solid var(--border);
@@ -54,8 +57,13 @@
   position: absolute;
   top: 0;
   left: 0;
-  /* --bomb-cols/--view-cols are set from the JS constants in buildBombBoardCells
-     so the two can never drift apart */
+  /* All four map-size custom properties are set on .bomb-board-wrap from the JS
+     constants in buildBombBoardCells() and inherited from there, so the CSS can
+     never drift from the map the game is actually simulating.
+     (Do not write the two variable prefixes with a wildcard between them here:
+     the asterisk-slash would close this comment early and silently invalidate
+     the declaration below, which collapses the camera to the width of the grid
+     gaps alone.) */
   width:  calc(100% * var(--bomb-cols, 27) / var(--view-cols, 13));
   height: calc(100% * var(--bomb-rows, 21) / var(--view-rows, 11));
   /* --bomb-cam-ms matches the player's move cooldown exactly: if the camera and
